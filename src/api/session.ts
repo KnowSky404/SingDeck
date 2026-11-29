@@ -22,6 +22,7 @@ import type {
   STUNRequest,
 } from "./diagnostics";
 import { canRetry, canRetryCode, CloseAllUnavailable, delay, describeError } from "./errors";
+import { ConnectionTrafficModel } from "./connection-traffic";
 import { recordRuntimeEvent, recordRuntimeSample, runtimeStaleIntervals } from "./runtime";
 import {
   appendLogs,
@@ -50,6 +51,7 @@ import {
   type LocalNotification,
   type NotificationRecord,
 } from "./notifications";
+import { redactNativeConnectionText } from "@/lib/native-connection-text";
 
 const probeWindowMs = 15_250;
 type MetadataValidation = { generation: number; error?: unknown };
@@ -174,6 +176,7 @@ export class InstanceSession {
   private controller?: AbortController;
   private flushTimer?: ReturnType<typeof setTimeout>;
   private pending = initialSnapshot();
+  private connectionTraffic = this.createConnectionTraffic();
   private logSequence = { value: 0 };
   private notificationSequence = 0;
   private notificationHistory: NotificationRecord[] = [];
@@ -190,6 +193,7 @@ export class InstanceSession {
   private clashModeProbe?: AbortSignal;
   private clashModeChange?: AbortController;
   private retainClosedOnResume = false;
+  private needsConnectionBaseline = false;
   private streamsStarted = false;
   private revalidation?: { controller: AbortController; promise: Promise<void> };
   private readonly versionReads = new Map<AbortSignal, (() => void) | undefined>();
@@ -217,6 +221,11 @@ export class InstanceSession {
     this.secret = normalizeBearerToken(secret);
   }
   getSnapshot = () => this.snapshot;
+  isCurrentConnectionList(expected: ConnectionBatchGeneration) {
+    return this.topologyGeneration === expected.topologyGeneration &&
+      this.pending.connectionGeneration === expected.connectionGeneration &&
+      this.canRunServiceAction() && hasCurrentConnections(this.pending);
+  }
   getOutboundTopology() {
     const { groups, outbounds, streamErrors } = this.pending;
     return {
@@ -286,6 +295,7 @@ export class InstanceSession {
     this.snapshot = {
       ...this.pending,
       version: this.visibleVersion?.display,
+      connectionTraffic: this.connectionTraffic.snapshot(),
       serviceActionsReady: this.canRunServiceAction(),
       topologyGeneration: this.topologyGeneration,
       detailChannel: this.detailChannel,
@@ -329,6 +339,8 @@ export class InstanceSession {
     this.topologyGeneration++;
     this.streamsStarted = false;
     this.retainClosedOnResume = false;
+    this.needsConnectionBaseline = false;
+    this.connectionTraffic = this.createConnectionTraffic();
     this.lastBootMarker = undefined;
     this.runtimeGapPending = false;
     this.warningArchive = undefined;
@@ -381,6 +393,7 @@ export class InstanceSession {
     const keepWarningRead = keepWarnings && !this.archivedWarningScope;
     if (!keepWarningRead) this.cancelWarningRead();
     this.interruptDiagnostic();
+    this.connectionTraffic.markGap(Date.now());
     this.retainClosedOnResume = false;
     this.update({
       connections: new Map(),
@@ -424,6 +437,7 @@ export class InstanceSession {
   setDetailChannel = (channel: DetailChannel) => {
     if (channel === this.detailChannel) return;
     if (this.detailChannel === "connections") {
+      this.connectionTraffic.markGap(Date.now());
       this.retainClosedOnResume = (this.retainClosedOnResume || this.pending.loaded.connections === true) &&
         this.lastBootMarker !== undefined && this.canRunServiceAction();
     }
@@ -457,10 +471,23 @@ export class InstanceSession {
     this.detailScope?.abort();
     const scope = new AbortController();
     this.detailScope = scope;
+    if (channel === "connections") {
+      if (this.canObserveConnectionTraffic()) this.needsConnectionBaseline = false;
+      if (this.pending.loaded.connections)
+        this.update({ loaded: { ...this.pending.loaded, connections: false } }, true);
+    }
     void this.stream(channel, AbortSignal.any([parent, service, scope.signal]));
   }
   redactText(value: string) {
     return redactSecret(value, this.secret);
+  }
+  private createConnectionTraffic() {
+    return new ConnectionTrafficModel((value) => redactNativeConnectionText(value, (text) => this.redactText(text)));
+  }
+  private canObserveConnectionTraffic() {
+    const { service, streamErrors } = this.pending;
+    return !streamErrors.status && !streamErrors.service &&
+      (!service || service.status === ServiceStatus_Type.STARTED);
   }
   private readServiceConfiguration() {
     const parent = this.signal;
@@ -795,6 +822,8 @@ export class InstanceSession {
     if (previous !== undefined && previous !== startedAt) {
       this.invalidateServiceReads(this.provisionalWarnings);
     } else if (previous === startedAt) {
+      if (this.needsConnectionBaseline && this.detailChannel === "connections" && hasCurrentConnections(this.pending))
+        this.retainClosedOnResume = true;
       if (this.warningArchive)
         this.update({ warnings: mergeWarnings(this.warningArchive, this.pending.warnings) });
     } else if (this.archivedWarningScope) {
@@ -827,6 +856,8 @@ export class InstanceSession {
       }
       this.requireFreshTopology();
     }
+    if (this.needsConnectionBaseline && this.detailChannel === "connections" && this.canObserveConnectionTraffic())
+      this.startDetailStream();
     if (this.warningsScope) this.retryWarningsAfterCurrent = true;
     if (!this.serviceReadsScope) void this.refreshServiceReads(parent);
     else {
@@ -842,6 +873,7 @@ export class InstanceSession {
     this.serviceReadsScope?.abort();
     this.serviceReadsScope = undefined;
     this.retainClosedOnResume = false;
+    this.connectionTraffic.markGap(Date.now());
     this.update({
       groups: undefined,
       outbounds: undefined,
@@ -1054,6 +1086,7 @@ export class InstanceSession {
               if (this.pending.service?.status !== service.status) {
                 this.cancelRevalidation();
                 this.invalidateServiceReads();
+                this.needsConnectionBaseline = true;
               }
               this.resetLatencyTests();
               this.update({
@@ -1141,12 +1174,17 @@ export class InstanceSession {
             )) });
           }
         } else {
+          let awaitingReset = true;
           for await (const events of this.client.subscribeConnections(
             request,
             options,
           )) {
-            if (parentSignal.aborted) return;
-            received();
+            if (parentSignal.aborted || scope.signal.aborted) return;
+            if (this.needsConnectionBaseline || (awaitingReset && !events.reset)) continue;
+            awaitingReset = false;
+            const now = received();
+            if (this.canObserveConnectionTraffic())
+              this.connectionTraffic.consume(events, now);
             const previous = this.pending.connections;
             // Once published, the map belongs to snapshot readers.
             const snapshot = !events.reset && previous instanceof Map && previous !== this.snapshot.connections
@@ -1198,7 +1236,12 @@ export class InstanceSession {
         if (channel === "clashMode" && (code === Code.NotFound || code === Code.Unimplemented))
           this.clearClashMode(error);
         if (channel === "status") this.setCapability("trafficTracking", capabilityFailure(error));
-        if (channel === "status" || channel === "service") this.retainClosedOnResume = false;
+        if (channel === "status" || channel === "service" || channel === "connections")
+          this.connectionTraffic.markGap(Date.now());
+        if (channel === "status" || channel === "service") {
+          this.retainClosedOnResume = false;
+          this.needsConnectionBaseline = true;
+        }
         if (channel === "service") this.topologyGeneration++;
         if (channel === "service" && this.provisionalWarnings) {
           // Only the lifecycle subscription can establish continuity across status reconnects.
@@ -1223,6 +1266,9 @@ export class InstanceSession {
               usbipServers: undefined,
               vpnStatus: undefined,
               loaded: { ...this.pending.loaded, ...unloadedNativeStatus },
+            }),
+            ...(channel === "connections" && {
+              loaded: { ...this.pending.loaded, connections: false },
             }),
             streamErrors: { ...this.pending.streamErrors, [channel]: message },
             ...(channel === "status"
@@ -1614,10 +1660,8 @@ export class InstanceSession {
     return this.runUnary((options) => this.client.closeConnection({ id }, options));
   };
   private canCloseConnectionBatch(selection: ConnectionBatchGeneration) {
-    return this.topologyGeneration === selection.topologyGeneration &&
-      this.pending.connectionGeneration === selection.connectionGeneration &&
-      !this.pending.connectionOverflow && !this.pending.authenticationFailed &&
-      this.canRunServiceAction() && hasCurrentConnections(this.pending);
+    return this.isCurrentConnectionList(selection) &&
+      !this.pending.connectionOverflow && !this.pending.authenticationFailed;
   }
   closeConnectionBatch = async (
     { ids, topologyGeneration, connectionGeneration }: ConnectionBatchSelection,

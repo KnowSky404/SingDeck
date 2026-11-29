@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { redactNativeConnectionText } from "@/features/connections/redaction";
+import { redactNativeConnectionText } from "@/lib/native-connection-text";
 
 it("redacts literal and percent-encoded values in otherwise unchanged native text", () => {
   const marker = "synthetic+&/marker";

@@ -19,6 +19,7 @@ import {
 } from "@/proto/daemon/started_service_pb";
 import type { RuntimeObservation } from "./runtime";
 import { isVpnProtocol, type VpnProtocol, type VpnStatus } from "./vpn-status";
+import type { ConnectionTrafficObservation } from "./connection-traffic";
 
 export const LOG_LIMIT = 2000;
 export const CONNECTION_LIMIT = 10000;
@@ -69,6 +70,7 @@ export interface Snapshot {
   connections: ReadonlyMap<string, Connection>;
   connectionGeneration: number;
   connectionOverflow: boolean;
+  connectionTraffic: ConnectionTrafficObservation;
   runtime: RuntimeObservation;
   streamErrors: Partial<Record<Channel, string>>;
   loaded: Partial<Record<Channel, boolean>>;
@@ -84,6 +86,7 @@ export const initialSnapshot = (): Snapshot => ({
   connections: new Map(),
   connectionGeneration: 0,
   connectionOverflow: false,
+  connectionTraffic: { observedTotal: { uplink: 0n, downlink: 0n }, samples: [], interrupted: false },
   runtime: { samples: [], events: [], lastFrameAt: {} },
   streamErrors: {},
   loaded: {},

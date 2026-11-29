@@ -1,6 +1,6 @@
 import type { Profile } from "@/features/instances/profiles";
 import type { Connection } from "@/proto/daemon/started_service_pb";
-import { redactNativeConnectionText } from "./redaction";
+import { redactNativeConnectionText } from "@/lib/native-connection-text";
 
 export function serializeConnectionExport(
   rows: readonly Connection[],

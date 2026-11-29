@@ -252,7 +252,7 @@ export default function Connections({ onInspectOutbound }: {
   }
 
   function exportConnections() {
-    if (!canExport) return;
+    if (!canExport || !session.isCurrentConnectionList(snapshot)) return;
     const exportedAt = new Date();
     const report = serializeConnectionExport(
       rows,
@@ -483,7 +483,12 @@ export default function Connections({ onInspectOutbound }: {
           </DropdownMenu>
         )}
       >
-        <ChannelState channel="connections" empty={!rows.length}>
+        <ChannelState channel="connections" empty={!rows.length} hasRetainedData={snapshot.connections.size > 0}>
+          {!snapshot.loaded.connections && !snapshot.streamErrors.connections && (
+            <Notice title={t("Waiting for live connections")}>
+              {t("Retained data may be stale.")}
+            </Notice>
+          )}
           <div className="connection-table-wrap">
             <table className="connection-table" data-closed-time={showClosedTime || undefined}>
               <thead>

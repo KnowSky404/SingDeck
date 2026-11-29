@@ -9,6 +9,8 @@ import {
   createServer,
   request,
   type Server,
+  type ServerResponse,
+  type ClientRequest,
 } from "node:http";
 import { createNativeClient, type SingBoxClient } from "@/api/client";
 import { Code } from "@connectrpc/connect";
@@ -33,6 +35,7 @@ suite("official sing-box 1.14.0 native integration (not mock)", () => {
     endpoint: string,
     secret: string;
   let target: Server;
+  let analyticsResponse: ServerResponse | undefined;
   let cliDeprecationReported = false;
   const scopes: AbortController[] = [];
   const scope = () => {
@@ -48,6 +51,10 @@ suite("official sing-box 1.14.0 native integration (not mock)", () => {
       if (req.url === "/probe") {
         response.writeHead(204);
         response.end();
+      } else if (req.url === "/traffic-analytics") {
+        response.writeHead(200, { "Content-Type": "application/octet-stream" });
+        response.flushHeaders();
+        analyticsResponse = response;
       } else {
         response.writeHead(200, { "Content-Type": "text/plain" });
         response.write("local integration traffic\n");
@@ -309,6 +316,49 @@ suite("official sing-box 1.14.0 native integration (not mock)", () => {
       proxyRequest.destroy();
     }
   });
+  it("attributes observed traffic from an active native connection after its baseline", async () => {
+    const address = target.address();
+    if (!address || typeof address === "string") throw new Error("Missing target port");
+    const destination = `127.0.0.1:${address.port}`;
+    const session = new InstanceSession(client, { ...defaultProfile, endpoint }, secret);
+    let traffic: ClientRequest | undefined;
+    session.connect();
+    try {
+      await expect.poll(() => {
+        const snapshot = session.getSnapshot();
+        return snapshot.serviceActionsReady && snapshot.status?.trafficAvailable &&
+          snapshot.connectionTraffic.observedSince !== undefined;
+      }, { timeout: 5000 }).toBe(true);
+      await client.selectOutbound({ groupTag: "Primary route", outboundTag: "direct" });
+      traffic = request({
+        hostname: "127.0.0.1",
+        port: 19080,
+        path: `http://${destination}/traffic-analytics`,
+      }, (response) => response.resume());
+      traffic.on("error", () => {});
+      traffic.end();
+
+      await expect.poll(() => {
+        const active = Array.from(session.getSnapshot().connections.values()).some((connection) =>
+          connection.destination === destination && connection.closedAt === 0n && connection.outbound === "direct");
+        return active && analyticsResponse !== undefined;
+      }, { timeout: 5000 }).toBe(true);
+      const attributedDownlink = () => session.getSnapshot().connectionTraffic.samples
+        .filter(({ attribution }) => attribution?.outbound === "direct" && attribution.inbound === "mixed-in" &&
+          attribution.network === "tcp" && attribution.ipVersion === 4)
+        .reduce((total, { downlink }) => total + downlink, 0n);
+      const before = attributedDownlink();
+      const payload = Buffer.alloc(4096, "a");
+      analyticsResponse!.write(payload);
+      await expect.poll(() => attributedDownlink() - before, { timeout: 5000 })
+        .toBeGreaterThanOrEqual(BigInt(payload.length));
+    } finally {
+      session.disconnect();
+      traffic?.destroy();
+      analyticsResponse?.destroy();
+      analyticsResponse = undefined;
+    }
+  }, 15000);
   it("serves production assets and hash routes under /dashboard/ and enforces configured CORS", async () => {
     const html = await fetch(`${endpoint}/dashboard/`);
     expect(html.ok).toBe(true);
