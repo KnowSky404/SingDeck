@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { createSocket } from "node:dgram";
 import { once } from "node:events";
 import { readFile, readdir, writeFile, mkdtemp, rm } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, request, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { rootCertificates } from "node:tls";
@@ -40,11 +40,15 @@ function simulateVisualViewport(
   }, dimensions);
 }
 
-const test = base.extend<{ core: { secret: string; httpPort: number; stunServer: string } }>({
-  core: async ({ baseURL }, use, info) => {
+const test = base.extend<{
+  core: { secret: string; httpPort: number; stunServer: string };
+  mobileCore: boolean;
+}>({
+  mobileCore: [false, { option: true }],
+  core: async ({ baseURL, mobileCore }, use, info) => {
     info.skip(
-      !process.env.SING_BOX_BINARY || info.project.name !== "desktop",
-      "Requires the official sing-box binary and a production build; desktop integration fixture.",
+      !process.env.SING_BOX_BINARY || (info.project.name !== "desktop" && !mobileCore),
+      "Requires the official sing-box binary and a production build for this project.",
     );
     const directory = await mkdtemp(`${tmpdir()}/singdeck-browser-`);
     const secret = randomBytes(24).toString("hex");
@@ -117,6 +121,112 @@ const test = base.extend<{ core: { secret: string; httpPort: number; stunServer:
 
 test.use({ trace: "off" });
 test.describe.configure({ mode: "default" });
+
+test.describe("native traffic analytics recovery", () => {
+  test.use({ mobileCore: true });
+
+  test("measures loopback traffic and waits for the replacement connection reset", async ({
+    page, isMobile, core: { secret },
+  }) => {
+    if (isMobile) await page.setViewportSize({ width: 320, height: 740 });
+    const origin = "http://127.0.0.1:19190";
+    const rpc = `${origin}/daemon.StartedService`;
+    await page.addInitScript((statusURL) => {
+      const fetchNative = window.fetch.bind(window);
+      const outage = new AbortController();
+      let initialStatus = true;
+      window.addEventListener("fixture-status-gap", () => outage.abort(), { once: true });
+      window.fetch = (input, init) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url !== statusURL || !initialStatus) return fetchNative(input, init);
+        initialStatus = false;
+        const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+        return fetchNative(input, { ...init, signal: signal ? AbortSignal.any([outage.signal, signal]) : outage.signal });
+      };
+    }, `${rpc}/SubscribeStatus`);
+    let connectionScopes = 0;
+    let releaseReset!: () => void;
+    const resetGate = new Promise<void>((resolve) => { releaseReset = resolve; });
+    await page.route(`${rpc}/SubscribeConnections`, async (route) => {
+      if (++connectionScopes > 1) await resetGate;
+      await route.continue();
+    });
+    let response: ServerResponse | undefined;
+    const target = createServer((_, res) => {
+      response = res;
+      res.writeHead(200, { "Content-Type": "application/octet-stream" });
+      res.flushHeaders();
+    });
+    target.listen(0, "127.0.0.1");
+    await once(target, "listening");
+    const address = target.address();
+    if (!address || typeof address === "string") throw new Error("Missing loopback target");
+    const destination = `127.0.0.1:${address.port}`;
+    const traffic = request({ hostname: "127.0.0.1", port: 19180, path: `http://${destination}/` },
+      (reply) => reply.resume());
+    traffic.on("error", () => {});
+
+    try {
+      await page.goto(`${origin}/dashboard/#/connections`);
+      await page.getByLabel("Bearer token", { exact: true }).fill(secret);
+      await page.getByRole("button", { name: "Connect", exact: true }).click();
+      const main = page.getByRole("main");
+      await expect(main.getByRole("heading", { name: "Connections", exact: true })).toBeVisible();
+      await expect.poll(() => connectionScopes).toBe(1);
+      traffic.end();
+      const exportCurrent = main.getByRole("button", { name: "Export matching connections", exact: true });
+      const closeAll = main.getByRole("button", { name: "Close all connections", exact: true });
+      const row = main.getByRole("row").filter({ hasText: destination });
+      const closeOne = row.getByRole("button", { name: /^Close / });
+      const search = main.getByRole("textbox", { name: "Search connections", exact: true });
+      await search.fill(destination);
+      await expect(exportCurrent).toBeEnabled();
+      await expect(closeAll).toBeEnabled();
+      await expect(closeOne).toBeEnabled();
+      const closeMatching = main.getByRole("button", { name: "Close matching connections", exact: true });
+      await expect(closeMatching).toBeEnabled();
+      await expect(row).toBeVisible();
+
+      await page.evaluate(() => window.dispatchEvent(new Event("fixture-status-gap")));
+      await expect.poll(() => connectionScopes).toBe(2);
+      await expect(row).toBeVisible();
+      await expect(main.getByText("Waiting for live connections", { exact: true })).toBeVisible();
+      await expect(exportCurrent).toBeDisabled();
+      await expect(closeAll).toBeDisabled();
+      await expect(closeMatching).toBeDisabled();
+      await expect(closeOne).toBeDisabled();
+      releaseReset();
+      await expect(exportCurrent).toBeEnabled();
+      await expect(closeOne).toBeEnabled();
+
+      if (isMobile) await page.getByRole("button", { name: "Open navigation" }).click();
+      await page.getByRole("link", { name: "Traffic analytics", exact: true }).click();
+      await expect(main.getByRole("heading", { name: "Traffic analytics", exact: true })).toBeVisible();
+      await main.getByRole("combobox", { name: "Group traffic by" }).click();
+      await page.getByRole("option", { name: "Outbound", exact: true }).click();
+      const payload = Buffer.alloc(4096, "a");
+      if (!response) throw new Error("Missing loopback traffic response");
+      response.write(payload);
+      const routes = main.getByRole("table", { name: "Observed traffic by Outbound" });
+      await expect(routes.getByRole("row").filter({ hasText: "direct" })
+        .getByRole("cell", { name: "4.1 KB", exact: true })).toBeVisible();
+      const [download] = await Promise.all([
+        page.waitForEvent("download"), main.getByRole("button", { name: "Export JSON", exact: true }).click(),
+      ]);
+      const json = await readFile(await download.path(), "utf8");
+      const report = JSON.parse(json);
+      const group = report.groups.find(({ label }: { label: string }) => label === "direct");
+      expect(BigInt(group.downloadBytes)).toBeGreaterThanOrEqual(BigInt(payload.length));
+      expect(json.includes(destination) || json.includes(secret)).toBe(false);
+      await expect(main.getByText("Partial observation window", { exact: true })).toBeVisible();
+    } finally {
+      releaseReset();
+      traffic.destroy();
+      target.closeAllConnections();
+      await new Promise<void>((closed) => target.close(() => closed()));
+    }
+  });
+});
 
 test("browser waits for native status before applying a blank default workspace route", async ({
   page,

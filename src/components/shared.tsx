@@ -134,10 +134,12 @@ export function ChannelState({
   channel,
   children,
   empty,
+  hasRetainedData = false,
 }: {
   channel: Channel;
   children: ReactNode;
   empty?: boolean;
+  hasRetainedData?: boolean;
 }) {
   const { snapshot, t } = useWorkspace();
   const error = snapshot.streamErrors[channel];
@@ -159,7 +161,7 @@ export function ChannelState({
         )}
       />
     );
-  if (!snapshot.loaded[channel] && !error && snapshot.phase !== "error")
+  if (!snapshot.loaded[channel] && !error && !hasRetainedData && snapshot.phase !== "error")
     return (
       <div
         role="status"

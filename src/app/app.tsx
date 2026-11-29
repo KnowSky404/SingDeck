@@ -13,6 +13,7 @@ import {
 } from "react";
 import {
   Activity,
+  ChartNoAxesCombined,
   ChevronLeft,
   ChevronRight,
   FlaskConical,
@@ -59,6 +60,7 @@ const Overview = lazy(() => import("@/features/dashboard/page"));
 const RuntimeMonitor = lazy(() => import("@/features/dashboard/runtime-monitor"));
 const Proxies = lazy(() => import("@/features/proxies/page"));
 const Connections = lazy(() => import("@/features/connections/page"));
+const TrafficAnalytics = lazy(() => import("@/features/traffic/page"));
 const Logs = lazy(() => import("@/features/logs/page"));
 const Diagnostics = lazy(() => import("@/features/diagnostics/page"));
 const ConfigurationHealth = lazy(() => import("@/features/diagnostics/health"));
@@ -86,6 +88,12 @@ const links = [
     icon: Network,
   },
   {
+    path: "/traffic",
+    label: "Traffic analytics",
+    description: "Inspect traffic by connection metadata.",
+    icon: ChartNoAxesCombined,
+  },
+  {
     path: "/logs",
     label: "Logs",
     description: "A live view into your instance.",
@@ -104,6 +112,7 @@ const links = [
     icon: Settings,
   },
 ];
+const compactLinks = links.filter(({ path }) => path !== "/traffic");
 const currentHash = () => location.hash.slice(1);
 const noOpenGroups: ReadonlySet<string> = new Set<string>();
 const vpnProtocolFor = (path: string) => path === "/settings/vpn/openconnect" ? "openconnect"
@@ -132,19 +141,22 @@ function Navigation({
   path,
   onNavigate,
   mobile = false,
+  compact = false,
 }: {
   path: string;
   onNavigate?: () => void;
   mobile?: boolean;
+  compact?: boolean;
 }) {
   const { t, snapshot } = useWorkspace();
   const { networkQuality, stun } = snapshot.capabilities;
   const diagnosticsUnsupported =
     networkQuality.status === "unsupported" && stun.status === "unsupported";
+  const destinations = compact ? compactLinks : links;
   return (
     <TooltipProvider delayDuration={400}>
       <nav aria-label={t(mobile ? "Mobile navigation" : "Main navigation")}>
-        {links.map(({ path: href, label, description, icon: Icon }) => (
+        {destinations.map(({ path: href, label, description, icon: Icon }) => (
           <Tooltip key={href}>
             <TooltipTrigger asChild>
               <a
@@ -455,15 +467,17 @@ export default function App() {
   const Page =
     path === "/"
       ? Overview
-      : path === "/logs"
-        ? Logs
-        : path === "/configuration-health"
-          ? ConfigurationHealth
-          : path === "/runtime-monitor"
-            ? RuntimeMonitor
-            : path === "/settings/usbip"
-              ? USBIPStatus
-              : null;
+      : path === "/traffic"
+        ? TrafficAnalytics
+        : path === "/logs"
+          ? Logs
+          : path === "/configuration-health"
+            ? ConfigurationHealth
+            : path === "/runtime-monitor"
+              ? RuntimeMonitor
+              : path === "/settings/usbip"
+                ? USBIPStatus
+                : null;
   const partial = Object.entries(snapshot.streamErrors).filter(
     ([channel, error]) => channel !== "status" && error,
   );
@@ -649,7 +663,7 @@ export default function App() {
         </main>
       </div>
       <div className="mobile-bottom">
-        <Navigation path={pagePath} mobile />
+        <Navigation path={pagePath} mobile compact />
       </div>
       <div className="latency-toast-viewport" role="status" aria-live="polite">
         {snapshot.latencyTestSent && (

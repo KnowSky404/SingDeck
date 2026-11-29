@@ -10,7 +10,7 @@ test("keeps core log clearing separate and waits for the subscribed reset", asyn
   const oldLog = page.getByText("demo error: simulated probe failure", {
     exact: true,
   });
-  const clear = page.getByRole("button", { name: "Clear core buffer" });
+  const clear = page.getByRole("main").getByRole("button", { name: "Clear core buffer", exact: true });
   const dialog = page.getByRole("dialog", {
     name: "Clear the core log buffer?",
   });
@@ -18,9 +18,10 @@ test("keeps core log clearing separate and waits for the subscribed reset", asyn
   await clear.click();
   await expect(dialog).toContainText("shared by clients of this core");
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(dialog).toBeHidden();
   await expect(oldLog).toBeVisible();
   await clear.click();
-  await dialog.getByRole("button", { name: "Clear core buffer" }).click();
+  await dialog.getByRole("button", { name: "Clear core buffer", exact: true }).click();
   await expect(
     page.getByRole("status").filter({
       hasText: "Core log buffer clear requested.",

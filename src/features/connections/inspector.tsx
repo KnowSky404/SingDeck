@@ -13,8 +13,8 @@ import {
 } from "@/components/ui/dialog";
 import { bytes } from "@/lib/format";
 import type { Connection } from "@/proto/daemon/started_service_pb";
+import { redactNativeConnectionText } from "@/lib/native-connection-text";
 import { observeConnectionRates, type ConnectionRateMeasurement } from "./observed-rates";
-import { redactNativeConnectionText } from "./redaction";
 import { hasConnectionIntervalDelta } from "./traffic";
 
 function recordedTime(timestamp: bigint, formatter: Intl.DateTimeFormat) {
