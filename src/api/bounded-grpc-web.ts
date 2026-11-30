@@ -6,6 +6,7 @@ const limits = {
   SubscribeTaildropInbox: { frame: 256 * 1024, total: Infinity },
   DownloadTaildropFile: { frame: 32 * 1024, total: TAILDROP_DOWNLOAD_LIMIT + 128 * 1024 },
   DeleteTaildropFile: { frame: 4096, total: 8192 },
+  CancelTaildropReceiving: { frame: 4096, total: 8192 },
 } as const;
 
 export function limitGrpcWebResponse(url: RequestInfo | URL, response: Response): Response {

@@ -23,6 +23,7 @@ export type SingBoxClient = Pick<
   | "subscribeTaildropInbox"
   | "downloadTaildropFile"
   | "deleteTaildropFile"
+  | "cancelTaildropReceiving"
   | "subscribeUSBIPServerStatus"
   | "subscribeOpenConnectStatus"
   | "subscribeOpenVPNStatus"
