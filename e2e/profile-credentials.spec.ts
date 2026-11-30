@@ -1031,3 +1031,80 @@ for (const { revised, temporary, contended } of [
     }
   });
 }
+
+for (const transient of [true, false]) {
+  test(`credential migration handles a ${transient ? "transient" : "persistent"} v1 IndexedDB block`, async ({ page, baseURL }) => {
+    await seedInstances(page, baseURL!);
+    await manageInstances(page);
+    await selectInstance(page, "alpha");
+    await enterToken(page, "alpha");
+    await expect.poll(() => page.evaluate((name) => localStorage.getItem(name)?.startsWith("+") ?? false, databaseName)).toBe(true);
+    const legacyId = await page.evaluate((name) => localStorage.getItem(name)?.slice(1), databaseName);
+    expect(Boolean(legacyId)).toBe(true);
+    await manageInstances(page);
+
+    const holder = await page.evaluateHandle(({ name, transient }) => new Promise<() => void>((resolve, reject) => {
+      const request = indexedDB.open(name, 1);
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const database = request.result;
+        const open = indexedDB.open.bind(indexedDB);
+        indexedDB.open = (databaseName, version) => {
+          const attempt = open(databaseName, version);
+          if (databaseName === name && version === 2) {
+            attempt.addEventListener("blocked", () => {
+              document.documentElement.dataset.migrationBlocked = "true";
+              if (transient) database.close();
+            }, { once: true });
+            attempt.addEventListener("error", () => {
+              document.documentElement.dataset.migrationOpenError = attempt.error?.name;
+            }, { once: true });
+          }
+          return attempt;
+        };
+        resolve(() => database.close());
+      };
+    }), { name: databaseName, transient });
+    const beforeMigration = await fixtureRequests(page);
+    try {
+      let enable = await openEnableDialog(page);
+      await confirmEnable(enable);
+      await expect(page.locator("html")).toHaveAttribute("data-migration-blocked", "true");
+      if (!transient) {
+        await expect(enable.getByRole("button", { name: "Enable and migrate", exact: true })).toBeDisabled();
+        await expect(enable.getByRole("alert")).toBeVisible({ timeout: 8_000 });
+        await holder.evaluate((close) => close());
+        await expect(page.locator("html")).toHaveAttribute("data-migration-open-error", "AbortError");
+        expect(await databaseVersion(page)).toBe(1);
+        expect(await page.evaluate(({ name, id }) => new Promise<boolean>((resolve, reject) => {
+          const request = indexedDB.open(name);
+          request.onupgradeneeded = () => request.transaction?.abort();
+          request.onerror = () => reject(request.error);
+          request.onsuccess = () => {
+            const database = request.result;
+            const transaction = database.transaction("connections", "readonly");
+            const read = transaction.objectStore("connections").get("active");
+            transaction.onabort = () => { database.close(); reject(transaction.error); };
+            transaction.oncomplete = () => {
+              const preserved = database.version === 1 && read.result?.id === id &&
+                localStorage.getItem(name) === `+${id}` && localStorage.getItem("singdeck.profiles.v2") === null;
+              database.close();
+              resolve(preserved);
+            };
+          };
+        }), { name: databaseName, id: legacyId })).toBe(true);
+        expect(await fixtureRequests(page)).toEqual(beforeMigration);
+        await enable.getByRole("button", { name: "Cancel", exact: true }).click();
+        enable = await openEnableDialog(page);
+        await confirmEnable(enable);
+      }
+      await expect(enable).toBeHidden();
+      await expect.poll(() => databaseVersion(page)).toBe(2);
+      expect(await storedCredentialId(page, "alpha") === legacyId).toBe(true);
+      expect(await fixtureRequests(page)).toEqual(beforeMigration);
+    } finally {
+      await holder.evaluate((close) => close());
+      await holder.dispose();
+    }
+  });
+}
