@@ -49,9 +49,11 @@ import {
   DialogClose,
 } from "@/components/ui/dialog";
 import { bytes } from "@/lib/format";
+import { projectNativeConnectionText } from "@/lib/native-connection-text";
 import { serializeConnectionExport } from "./export";
 import {
   connectionMatcher,
+  connectionOutboundChoices,
   defaultConnectionFilters,
   hasNarrowingConnectionFilter,
   type ConnectionFilters,
@@ -146,16 +148,21 @@ export default function Connections({ onInspectOutbound, onSearchSourceLogs }: {
     if (!visible) resetSortForColumn(column);
   }
   const { outbound } = filters;
-  const outbounds = useMemo(
-    () =>
-      [
-        ...new Set([
-          ...(outbound === null ? [] : [outbound]),
-          ...[...snapshot.connections.values()].map((c) => c.outbound),
-        ]),
-      ].sort((a, b) => a.localeCompare(b)),
-    [snapshot.connections, outbound],
+  const displayText = useCallback(
+    (text: string) => projectNativeConnectionText(text, (value) => session.redactText(value)),
+    [session],
   );
+  const outboundChoices = useMemo(
+    () => connectionOutboundChoices(snapshot.connectionOutboundOrdinals, displayText, t),
+    [snapshot.connectionOutboundOrdinals, displayText, t],
+  );
+  const selectedOutbound = outbound === null ? "all" : outboundChoices.get(outbound)?.value ?? "unavailable";
+  const outboundOptions = useMemo(() => {
+    const choices = [...outboundChoices.values()].sort((a, b) => a.label.localeCompare(b.label));
+    if (selectedOutbound === "unavailable")
+      choices.push({ value: "unavailable", label: t("Selected outbound unavailable") });
+    return [{ value: "all", label: t("All outbounds") }, ...choices];
+  }, [outboundChoices, selectedOutbound, t]);
   const [detailId, setDetailId] = useState<string | null>(null),
     [confirm, setConfirm] = useState(false);
   const [batch, setBatch] = useState<{ session: InstanceSession; selection: ConnectionBatchSelection }>();
@@ -189,7 +196,7 @@ export default function Connections({ onInspectOutbound, onSearchSourceLogs }: {
   const rows = useMemo(
     () =>
       [...snapshot.connections.values()]
-        .filter(connectionMatcher(filters, query))
+        .filter(connectionMatcher(filters, query, displayText, outboundChoices))
         .sort((a, b) => {
           const missing =
             Number(hasConnectionTime(b.createdAt)) -
@@ -214,7 +221,7 @@ export default function Connections({ onInspectOutbound, onSearchSourceLogs }: {
                 : a.id.localeCompare(b.id))
           );
         }),
-    [snapshot.connections, filters, query, sort],
+    [snapshot.connections, filters, query, sort, displayText, outboundChoices],
   );
   const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE)),
     currentPage = Math.min(page, pages - 1);
@@ -336,17 +343,15 @@ export default function Connections({ onInspectOutbound, onSearchSourceLogs }: {
         />
         <Choice
           label={t("Outbound filter")}
-          value={outbound === null ? "all" : `outbound:${outbound}`}
-          onChange={(value) =>
-            updateFilter("outbound", value === "all" ? null : value.slice("outbound:".length))
-          }
-          options={[
-            { value: "all", label: t("All outbounds") },
-            ...outbounds.map((tag) => ({
-              value: `outbound:${tag}`,
-              label: tag || t("Unknown outbound"),
-            })),
-          ]}
+          value={selectedOutbound}
+          onChange={(value) => {
+            if (value === "all") updateFilter("outbound", null);
+            else {
+              const selected = [...outboundChoices].find(([, choice]) => choice.value === value);
+              if (selected) updateFilter("outbound", selected[0]);
+            }
+          }}
+          options={outboundOptions}
         />
         <div className="button-row toolbar-actions">
           <Button ref={batchTrigger} variant="outline" disabled={!canSelectBatch} onClick={selectBatch}>
@@ -550,24 +555,26 @@ export default function Connections({ onInspectOutbound, onSearchSourceLogs }: {
                   const closed = closedTimeFormat && hasConnectionTime(c.closedAt)
                     ? new Date(Number(c.closedAt))
                     : null;
+                  const idLabel = displayText(c.id);
+                  const network = displayText(c.network);
                   return (
                     <tr key={c.id} ref={rowRef}>
                       <td>
-                        <strong>{c.domain || c.destination}</strong>
-                        <span>{c.domain ? c.destination : c.source}</span>
+                        <strong>{displayText(c.domain || c.destination)}</strong>
+                        <span>{displayText(c.domain ? c.destination : c.source)}</span>
                       </td>
                       {!hiddenColumns.has("network") && (
                         <td>
                           <Badge variant="secondary">
-                            {c.network.toUpperCase()}
+                            {network === c.network ? displayText(network.toUpperCase()) : network}
                           </Badge>
-                          <span>{c.protocol || t("Unknown")}</span>
+                          <span>{displayText(c.protocol) || t("Unknown")}</span>
                         </td>
                       )}
                       {!hiddenColumns.has("outbound") && (
                         <td>
-                          <strong>{c.outbound || "—"}</strong>
-                          <span>{c.outboundType}</span>
+                          <strong>{outboundChoices.get(c.outbound)?.label ?? "—"}</strong>
+                          <span>{displayText(c.outboundType)}</span>
                         </td>
                       )}
                       <td>
@@ -614,7 +621,7 @@ export default function Connections({ onInspectOutbound, onSearchSourceLogs }: {
                           <Button
                             variant="ghost"
                             size="icon-sm"
-                            aria-label={t("Details for {id}", { id: c.id })}
+                            aria-label={t("Details for {id}", { id: idLabel })}
                             onClick={(event) => {
                               detailTrigger.current = event.currentTarget;
                               setDetailId(c.id);
@@ -625,7 +632,7 @@ export default function Connections({ onInspectOutbound, onSearchSourceLogs }: {
                           <Button
                             variant="ghost"
                             size="icon-sm"
-                            aria-label={t("Close {id}", { id: c.id })}
+                            aria-label={t("Close {id}", { id: idLabel })}
                             disabled={!enabled || c.closedAt > 0n}
                             onClick={() =>
                               void action.run(() =>

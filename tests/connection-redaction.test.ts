@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { redactNativeConnectionText } from "@/lib/native-connection-text";
+import { projectNativeConnectionText, redactNativeConnectionText } from "@/lib/native-connection-text";
 
 it("redacts literal and percent-encoded values in otherwise unchanged native text", () => {
   const marker = "synthetic+&/marker";
@@ -26,4 +26,12 @@ it("detects nested percent and form variants while retaining unrelated native te
   expect(redactNativeConnectionText("p=synthetic%2B+space%2Fmarker", redact))
     .toBe("[redacted]");
   expect(redactNativeConnectionText("safe+value%252F", redact)).toBe("safe+value%252F");
+});
+
+it("checks projected connection labels at the same whitespace boundaries used by the view", () => {
+  const marker = " sample marker";
+  const redact = (value: string) => value.replaceAll(marker, "[redacted]");
+  expect(projectNativeConnectionText("\t sample\f  marker  ", redact)).toBe("[redacted]");
+  expect(projectNativeConnectionText(" ordinary\f  route ", redact)).toBe("ordinary route");
+  expect(projectNativeConnectionText("ordinary\u2060 route", redact)).toBe("ordinary route");
 });
