@@ -2,12 +2,14 @@ import { validateEndpoint } from "@/api/client";
 
 export const PROFILE_LIMIT = 20;
 const profileStorageKey = "singdeck.profiles.v1";
+const perProfileStorageKey = "singdeck.profiles.v2";
 const labelLimit = 80;
 const tagLimit = 16;
 const reservedIds = new Set(["demo", "__proto__", "constructor", "prototype"]);
 const endpointRevisionPattern = /^[a-f0-9]{32}$/u;
 
 export type Theme = "light" | "dark" | "system";
+export type ProfileStorageMode = "legacy" | "per-profile";
 export interface Profile {
   id: string;
   name: string;
@@ -88,15 +90,22 @@ export function sameProfileBinding(left: ProfileBinding | undefined, right: Prof
     left.endpointRevision === right.endpointRevision;
 }
 
+function newEndpointRevision() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export function ensureProfileEndpointRevision(profile: Profile): Profile {
+  return profile.endpointRevision ? profile : { ...profile, endpointRevision: newEndpointRevision() };
+}
+
 export function withProfileEndpoint(profile: Profile, value: string): Profile {
   const endpoint = validateEndpoint(value);
   if (endpoint === profile.endpoint) return profile;
-  const revision = crypto.getRandomValues(new Uint8Array(16));
-  const endpointRevision = Array.from(revision, (byte) => byte.toString(16).padStart(2, "0")).join("");
   return {
     ...profile,
     endpoint,
-    endpointRevision,
+    endpointRevision: newEndpointRevision(),
     tls: endpoint.startsWith("https:"),
     lastConnected: undefined,
     coreVersion: undefined,
@@ -185,25 +194,31 @@ function normalizeProfiles(records: readonly unknown[], ignoreInvalidBindings: b
   return profiles;
 }
 
-export function loadProfiles(): Profile[] {
-  const profiles = loadStoredProfiles();
+export function loadProfiles(mode?: ProfileStorageMode): Profile[] {
+  const profiles = loadStoredProfiles(mode);
   return profiles.length ? profiles : [defaultProfile];
 }
 
-export function loadStoredProfiles(): Profile[] {
+export function loadStoredProfiles(mode?: ProfileStorageMode): Profile[] {
   try {
-    return readStoredProfiles();
+    return readStoredProfiles(mode);
   } catch {
     return [];
   }
 }
 
-export function readStoredProfiles(): Profile[] {
-  const saved: unknown = JSON.parse(localStorage.getItem(profileStorageKey) ?? "[]");
+export function readStoredProfiles(mode: ProfileStorageMode = "legacy"): Profile[] {
+  const key = mode === "per-profile" ? perProfileStorageKey : profileStorageKey;
+  const saved: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
   // Keep the legacy read window so overwritten or out-of-window records cannot restore credentials.
   return Array.isArray(saved) ? normalizeProfiles(saved.slice(0, PROFILE_LIMIT), true) : [];
 }
 
-export function saveProfiles(profiles: readonly Profile[]) {
-  localStorage.setItem(profileStorageKey, JSON.stringify(normalizeProfiles(profiles, false)));
+export function hasPerProfileRoster() {
+  return localStorage.getItem(perProfileStorageKey) !== null;
+}
+
+export function saveProfiles(profiles: readonly Profile[], mode: ProfileStorageMode = "legacy") {
+  const key = mode === "per-profile" ? perProfileStorageKey : profileStorageKey;
+  localStorage.setItem(key, JSON.stringify(normalizeProfiles(profiles, false)));
 }

@@ -956,7 +956,7 @@ test("browser uses the official native service through CORS and built-in dashboa
       const open = indexedDB.open.bind(indexedDB);
       indexedDB.open = (name, version) => {
         const request = open(name, version);
-        Object.defineProperty(request, "onsuccess", { set() {} });
+        if (version === 1) Object.defineProperty(request, "onsuccess", { set() {} });
         return request;
       };
     });
@@ -1012,7 +1012,8 @@ test("browser uses the official native service through CORS and built-in dashboa
       let pauseCleanup = true;
       indexedDB.open = (name, version) => {
         const request = open(name, version);
-        if (pauseCleanup) {
+        // The fault targets the legacy cleanup read. Mode discovery can complete first.
+        if (version === 1 && pauseCleanup) {
           pauseCleanup = false;
           Object.defineProperty(request, "onsuccess", { set() {} });
         }
@@ -1185,7 +1186,7 @@ test("browser uses the official native service through CORS and built-in dashboa
       const open = indexedDB.open.bind(indexedDB);
       indexedDB.open = (name, version) => {
         const request = open(name, version);
-        if (startupReads++ < 2) {
+        if (version === 1 && startupReads++ < 2) {
           document.documentElement.dataset.startupReads = String(startupReads);
           Object.defineProperty(request, "onsuccess", { set() {} });
         }
@@ -1209,9 +1210,11 @@ test("browser uses the official native service through CORS and built-in dashboa
       const open = indexedDB.open.bind(indexedDB);
       indexedDB.open = (name, version) => {
         const request = open(name, version);
-        request.addEventListener("success", () => lockDeadline.abort(), {
-          once: true,
-        });
+        if (version === 1) {
+          request.addEventListener("success", () => lockDeadline.abort(), {
+            once: true,
+          });
+        }
         return request;
       };
     });
@@ -1250,7 +1253,7 @@ test("browser uses the official native service through CORS and built-in dashboa
       const open = indexedDB.open.bind(indexedDB);
       indexedDB.open = (name, version) => {
         const request = open(name, version);
-        Object.defineProperty(request, "onsuccess", { set() {} });
+        if (version === 1) Object.defineProperty(request, "onsuccess", { set() {} });
         return request;
       };
     });
@@ -1435,7 +1438,7 @@ test("browser uses the official native service through CORS and built-in dashboa
       const open = indexedDB.open.bind(indexedDB);
       indexedDB.open = (name, version) => {
         const request = open(name, version);
-        if (startupReads++ < 2)
+        if (version === 1 && startupReads++ < 2)
           Object.defineProperty(request, "onsuccess", { set() {} });
         return request;
       };

@@ -125,7 +125,7 @@ Server CORS allows POST/GET/OPTIONS and Content-Type, Authorization, X-Grpc-Web,
 
 Built-in static hosting is `/dashboard/`; a populated user directory disables upstream auto-download. Vite relative assets and hash routing preserve refresh/navigation on `/dashboard/` and arbitrary independent static paths.
 
-The instance roster leaves the native API and its validation unchanged. Only the active instance opens the monitoring streams. An instance switch cancels the previous session and opens the selected instance's connection form. The roster stores an endpoint binding revision separately from the existing encrypted credential slot. It is browser state and is never sent to the core. A stale endpoint binding prevents the old form or remembered request from dispatching. Only supported browsers with storage locking and encryption can remember a connection.
+The instance roster leaves the native API and its validation unchanged. Only the active instance opens the monitoring streams. An instance switch cancels the previous session and opens the selected instance's connection form. An endpoint binding revision is local browser state. It also binds the encrypted credential after the optional per-instance migration. A stale binding prevents the old form or remembered request from dispatching. Only supported browsers with storage locking and encryption can remember a connection.
 
 ## Licensing and generation
 

@@ -3,7 +3,6 @@ import { LoaderCircle, ShieldCheck } from "lucide-react";
 import { normalizeBearerToken, redactSecret, validateEndpoint } from "@/api/client";
 import { assertCompatible, CompatibilityError } from "@/api/state";
 import { describeError } from "@/api/errors";
-import { canRememberConnection } from "./remembered-connection";
 import { useWorkspace } from "@/app/context";
 import { Notice } from "@/components/shared";
 import { Button } from "@/components/ui/button";
@@ -137,7 +136,7 @@ export function ConnectionForm() {
             disabled={busy}
           />
         </Field>
-        {canRememberConnection() && (
+        {workspace.credentialMode !== "unavailable" && (
           <Field orientation="horizontal">
             <Switch
               id="remember-connection"
@@ -152,7 +151,9 @@ export function ConnectionForm() {
               </FieldLabel>
               <FieldDescription id="remember-connection-description">
                 {t(
-                  "Reconnect automatically. Remembering this connection replaces any other remembered connection. Pages on this site can access the saved token. Only enable on trusted devices and websites.",
+                  workspace.credentialMode === "per-profile"
+                    ? "Save this instance’s credential and use it to reconnect automatically. Only the last remembered instance opens at startup. Pages on this site can access saved tokens. Use trusted devices and websites."
+                    : "Reconnect automatically. Remembering this connection replaces any other remembered connection. Pages on this site can access the saved token. Only enable on trusted devices and websites.",
                 )}
               </FieldDescription>
             </FieldContent>
@@ -167,6 +168,11 @@ export function ConnectionForm() {
           </p>
         </div>
         <div className="button-row">
+          {workspace.savedCredentialProfiles.includes(binding.id) && (
+            <Button type="button" variant="outline" disabled={busy || endpoint.trim() !== binding.endpoint || token !== ""} onClick={() => workspace.useSavedCredential(binding)}>
+              {t("Use saved credential")}
+            </Button>
+          )}
           <Button
             type="button"
             variant="outline"

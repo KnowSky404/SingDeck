@@ -88,6 +88,21 @@ const zh: Record<string, string> = {
   "Edit instance": "编辑实例",
   "Remove instance": "移除实例",
   "Use instance": "选择实例",
+  "Enable per-instance credentials": "启用按实例保存凭据",
+  "Enable and migrate": "启用并迁移",
+  "Move the existing saved credential if there is one. This closes the workspace. Older dashboard versions will need manual connection.":
+    "迁移现有的已保存凭据（如有）。此操作会关闭工作区。旧版面板需要手动连接。",
+  "Could not enable per-instance credentials. Reopen this dialog and try again.":
+    "无法启用按实例保存凭据。请重新打开此对话框后重试。",
+  "Forget saved credential": "忘记已保存的凭据",
+  "Forget all saved credentials": "忘记所有已保存的凭据",
+  "Remove every saved credential for this site. Enter a Bearer token to connect again.":
+    "删除此站点上所有已保存的凭据。再次连接时需要输入 Bearer 令牌。",
+  "Use saved credential": "使用已保存的凭据",
+  "Saved instance storage changed in another tab. Check the address and enter your Bearer token again.":
+    "另一个标签页更改了实例存储。请核对地址并重新输入 Bearer 令牌。",
+  "Save this instance’s credential and use it to reconnect automatically. Only the last remembered instance opens at startup. Pages on this site can access saved tokens. Use trusted devices and websites.":
+    "保存此实例的凭据以便自动重连。启动时只打开最后记住的实例。此站点的页面可以访问保存的令牌。请使用可信的设备和网站。",
   "Save instance": "保存实例",
   "Instance name": "实例名称",
   Group: "分组",
