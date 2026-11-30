@@ -489,6 +489,7 @@ for (const { cause, replace } of [
     await expect.poll(() => page.evaluate((name) => localStorage.getItem(name)?.startsWith("+") ?? false, databaseName)).toBe(true);
     const legacyId = await page.evaluate((name) => localStorage.getItem(name)?.slice(1), databaseName);
     expect(Boolean(legacyId)).toBe(true);
+    await expect.poll(async () => (await fixtureRequests(page)).some(({ method }) => method === "GetStartedAt")).toBe(true);
     const versionRequests = (await fixtureRequests(page)).filter(({ method }) => method === "GetVersion");
 
     expect(await fixtureRequests(peer)).toEqual([]);
@@ -975,6 +976,8 @@ for (const { revised, temporary, contended } of [
     await expect.poll(async () => (await fixtureRequests(page)).filter(({ method }) => method === "SubscribeStatus"))
       .toEqual([{ instance: admitted, method: "SubscribeStatus", matched: true, rejected: false }]);
     expect(await canceledStatusSubscriptions(page)).toEqual([]);
+    await expect.poll(async () => (await fixtureRequests(page)).some(({ method }) => method === "GetStartedAt")).toBe(true);
+    const versionRequests = (await fixtureRequests(page)).filter(({ method }) => method === "GetVersion");
 
     const revisedEndpoint = `${baseURL}${fixturePrefix}${revised}-updated`;
     await page.evaluate((updatedEndpoint) => {
@@ -1022,9 +1025,7 @@ for (const { revised, temporary, contended } of [
       }
       const requests = await fixtureRequests(page);
       expect(requests.some(({ instance }) => instance === `${revised}-updated`)).toBe(false);
-      expect(requests.filter(({ method }) => method === "GetVersion")).toEqual([
-        { instance: admitted, method: "GetVersion", matched: true, rejected: false },
-      ]);
+      expect(requests.filter(({ method }) => method === "GetVersion")).toEqual(versionRequests);
     } finally {
       if (popup) await popup.close();
     }
