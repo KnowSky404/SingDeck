@@ -332,6 +332,61 @@ it("discards a buffered status frame after the watchdog aborts its attempt", asy
   }
 });
 
+it.each([
+  { alreadyRecovered: false, autoReconnect: true },
+  { alreadyRecovered: true, autoReconnect: true },
+  { alreadyRecovered: false, autoReconnect: false },
+])("holds a new detail while an aborted Status iterator unwinds (recovered: $alreadyRecovered, retry: $autoReconnect)", async ({ alreadyRecovered, autoReconnect }) => {
+  vi.useFakeTimers();
+  const fixture = statusFixture();
+  const { client, subscribeStatus } = fixture;
+  const subscribeNotifications = vi.fn(client.subscribeNotifications);
+  const subscribeOutbounds = vi.fn(client.subscribeOutbounds);
+  const session = new InstanceSession({
+    ...client, subscribeStatus, subscribeNotifications, subscribeOutbounds,
+  }, { ...defaultProfile, preferences: { ...defaultProfile.preferences, autoReconnect } });
+  try {
+    fixture.initial.release();
+    session.connect();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(session.getSnapshot()).toMatchObject({ phase: "connected", status: { memory: 1n } });
+
+    if (alreadyRecovered) {
+      fixture.lost.release();
+      await vi.advanceTimersByTimeAsync(0);
+      session.setDetailChannel("notifications");
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(subscribeNotifications).not.toHaveBeenCalled();
+      fixture.resumed.release();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(session.getSnapshot()).toMatchObject({ phase: "connected", status: { memory: 2n } });
+      expect(subscribeNotifications).toHaveBeenCalledTimes(1);
+    }
+
+    const watch = subscribeStatus.mock.calls.at(-1)?.[1]?.signal;
+    await vi.advanceTimersByTimeAsync(defaultProfile.preferences.intervalMs * 4 + 5_000);
+    expect(watch?.aborted).toBe(true);
+    expect(session.getSnapshot().phase).toBe("connected");
+    session.setDetailChannel("outbounds");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(subscribeOutbounds).not.toHaveBeenCalled();
+
+    const heldIterator = alreadyRecovered ? fixture.followup : fixture.lost;
+    heldIterator.release();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(session.getSnapshot().phase).toBe(autoReconnect ? "reconnecting" : "error");
+    expect(subscribeOutbounds).not.toHaveBeenCalled();
+
+    fixture.resumed.release();
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(subscribeOutbounds).toHaveBeenCalledTimes(autoReconnect ? 1 : 0);
+  } finally {
+    session.disconnect();
+    fixture.release();
+    vi.useRealTimers();
+  }
+});
+
 it("lets STARTED own retry when it supersedes IDLE validation without restarting status", async () => {
   vi.useFakeTimers();
   const fixture = idleRecoveryFixture();
