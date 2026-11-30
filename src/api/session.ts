@@ -53,7 +53,7 @@ import {
   type TaildropReference,
 } from "./taildrop";
 import { projectUSBIPServers } from "./usbip-status";
-import { tailscaleEndpoints } from "./tailscale";
+import { tailscaleEndpoints, TailscaleTopologyPrivacy } from "./tailscale";
 import { isVpnProtocol, projectVpnStatus } from "./vpn-status";
 import {
   dismissNotification,
@@ -236,6 +236,7 @@ export class InstanceSession {
   private retryWarningsAfterCurrent = false;
   private diagnosticScope?: AbortController;
   private connectionBatch?: ConnectionBatchGeneration & { scope: AbortController };
+  private readonly tailscaleTopologyPrivacy = new TailscaleTopologyPrivacy();
 
   private tailscaleReadSequence = 0;
   private tailscaleReadScope?: AbortSignal;
@@ -424,6 +425,7 @@ export class InstanceSession {
     this.nextConnectionOutboundOrdinal = 0;
     this.versionReads.clear();
     this.resetTailscaleReadTargets();
+    this.tailscaleTopologyPrivacy.clear();
     this.taildropSenderIDs.clear();
     this.taildropSenderIDsOverflowed = false;
     this.resetTaildrop();
@@ -1503,7 +1505,7 @@ export class InstanceSession {
       const reference = previous?.unread === unread ? previous : { id: ++this.tailscaleReadSequence, unread };
       references.set(tag, reference);
       return reference.id;
-    });
+    }, this.tailscaleTopologyPrivacy);
     this.tailscaleReadReferences = references;
     if (this.taildropInboxRead && !references.has(this.taildropInboxRead.tag)) this.taildropInboxRead.scope.abort();
     this.update({ tailscaleEndpoints: rows });
