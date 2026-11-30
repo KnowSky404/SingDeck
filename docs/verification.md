@@ -532,6 +532,10 @@ The display protection candidate at `a362b22` on `151d1e7` passed lint, typechec
 
 Chromium 156.0.8078.79 with one worker passed 16 production-preview Demo checks on desktop and mobile. These covered connection filtering, close and export, the inspector and filtered log copy. Four synthetic Vite fixture checks exercised colliding outbound aliases and exact Inspector-to-Logs lookup on desktop and 320 px mobile. The pinned official sing-box 1.14.0 binary passed four selected SDK cases for native authentication and streams, log reset, connection close and traffic attribution in a network-isolated container with loopback fixtures. Physical mobile installation and remote native access still require their target environments.
 
+At `b029fd7`, one pinned Chromium 159.0.8154.6 worker tested the exact frozen build at 1280 and 320 px. It passed 30 preference and history cases and 14 production privacy cases, with four desktop-only preference variants skipped. A separate Vite replay of exact source passed 16 synthetic module-injection cases. The same frozen build passed six stock sing-box 1.14.0/API 4 browser cases covering current reset gating, detail revalidation and real source-to-Logs lookup. All 56 files matched the production artifact manifest before and after the replay.
+
+A separate 320 px Outbounds group-density check measured a maximum ordinary row height of 42.27 px against the existing 40 px assertion. The same result reproduced in the published v0.10.0 build. That result sits outside the passing preflight cases above. [Outbounds workspace cases](../e2e/workspace.spec.ts)
+
 ## Phase 2 — Traffic Analytics
 
 The official sing-box 1.14.0 integration waits for a native connection baseline and an active loopback connection through the mixed inbound. The fixture then sends a 4 KiB response body and observes the attributed byte increment while the connection remains open. The observed grouping uses the reported inbound, resolved outbound, TCP and IPv4.
