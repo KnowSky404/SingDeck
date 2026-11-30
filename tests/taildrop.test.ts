@@ -5,7 +5,13 @@ import { expect, it, vi } from "vitest";
 import { createNativeClient } from "@/api/client";
 import { delay } from "@/api/errors";
 import { InstanceSession } from "@/api/session";
-import { projectTaildropFiles, projectTaildropReceiving, readTaildropDownload, TAILDROP_DOWNLOAD_LIMIT } from "@/api/taildrop";
+import {
+  projectTaildropFiles,
+  projectTaildropReceiving,
+  readTaildropDownload,
+  TAILDROP_DOWNLOAD_LIMIT,
+  TAILDROP_SENDER_ID_LIMIT,
+} from "@/api/taildrop";
 import { defaultProfile } from "@/features/instances/profiles";
 import { createMockClient } from "@/mocks/client";
 import {
@@ -262,9 +268,9 @@ function gate() {
 type CancelReceiving = ReturnType<typeof createMockClient>["cancelTaildropReceiving"];
 
 function observeTaildropReceiving(cancel: CancelReceiving, initialEndpoint = "receiver") {
-  const make = (receiving: TaildropInbox["receiving"], endpointTag = initialEndpoint) => create(TaildropInboxSchema, {
+  const make = (receiving: TaildropInbox["receiving"], endpointTag = initialEndpoint, names = ["completed.dat"]) => create(TaildropInboxSchema, {
     endpointTag, receiving,
-    files: [{ name: "completed.dat", size: 3n, modifiedAt: 1n }],
+    files: names.map((name) => ({ name, size: 3n, modifiedAt: 1n })),
   });
   let inbox = make([receivingFile("active.dat"), receivingFile("neighbor.dat")]);
   let reports = gate();
@@ -288,15 +294,97 @@ function observeTaildropReceiving(cancel: CancelReceiving, initialEndpoint = "re
     ...mock, subscribeTaildropInbox: stream, cancelTaildropReceiving: cancelReceiving,
     downloadTaildropFile: download, deleteTaildropFile: remove,
   }, defaultProfile);
-  const report = (rows: TaildropInbox["receiving"], endpoint?: string) => {
+  const report = (rows: TaildropInbox["receiving"], endpoint?: string, completed?: string[]) => {
     const previous = reports;
     reports = gate();
-    inbox = make(rows, endpoint);
+    inbox = make(rows, endpoint, completed);
     previous.release();
   };
   const visible = () => session.getSnapshot().taildropInbox!;
   return { session, stream, cancelReceiving, download, remove, report, visible };
 }
+
+it("keeps a former sender identity out of later receiving and completed labels across a route visit", async () => {
+  vi.useFakeTimers();
+  const { session, report, visible } = observeTaildropReceiving(async () => create(EmptySchema));
+  const observedID = "node-fixture-caf\u00e9";
+  const reflectedID = encodeURIComponent(observedID.normalize("NFD"));
+  const reflectedName = `file-${reflectedID}.dat`;
+  const original = receivingFile("original.dat", 20n, observedID);
+  const reflecting = receivingFile(reflectedName, 20n, "node-private-b");
+  const senderLabel = { ...receivingFile("safe.dat", 20n, "node-private-b"), senderName: `peer ${reflectedID}` };
+  try {
+    report([original, reflecting, senderLabel]);
+    session.connect();
+    session.setDetailChannel("taildrop");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(visible().receiving.map(({ label }) => label)).toEqual(["original.dat", "safe.dat"]);
+    expect(visible().receiving.at(-1)).not.toHaveProperty("sender");
+
+    report([{ ...reflecting, receivedBytes: 21n }, senderLabel]);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(visible().receiving.map(({ label }) => label)).toEqual(["safe.dat"]);
+    expect(visible().receiving[0]).not.toHaveProperty("sender");
+    expect(visible().receivingOmitted).toBe(1);
+
+    session.setDetailChannel("connections");
+    session.setDetailChannel("taildrop");
+    await vi.advanceTimersByTimeAsync(150);
+    expect(visible().receiving.map(({ label }) => label)).toEqual(["safe.dat"]);
+    expect(visible().receiving[0]).not.toHaveProperty("sender");
+
+    report([], undefined, [reflectedName, "completed.dat"]);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(visible().files.map(({ label }) => label)).toEqual(["completed.dat"]);
+    expect(visible().omitted).toBe(1);
+  } finally {
+    session.disconnect();
+    vi.useRealTimers();
+  }
+});
+
+it("fails closed after the retained sender bound and resets only on disconnect", async () => {
+  vi.useFakeTimers();
+  const { session, report, visible, cancelReceiving, download, remove } = observeTaildropReceiving(async () => create(EmptySchema));
+  const observed = Array.from({ length: TAILDROP_SENDER_ID_LIMIT }, (_, index) =>
+    receivingFile(`file-${index}.dat`, 20n, `bounded-peer-${index}`));
+  try {
+    report(observed);
+    session.connect();
+    session.setDetailChannel("taildrop");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(visible().receiving).toHaveLength(100);
+    const target = visible().receiving[0].id;
+    const completed = visible().files[0].id;
+
+    const excess = receivingFile("more.dat", 20n, "bounded-peer-overflow");
+    report([observed[0], excess]);
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(session.cancelTaildropReceiving(target)).resolves.toBe("unavailable");
+    await session.downloadTaildrop(completed);
+    await session.deleteTaildrop(completed);
+    expect(cancelReceiving).not.toHaveBeenCalled();
+    expect(download).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(visible()).toMatchObject({ files: [], omitted: 1, receiving: [], receivingOmitted: 2 });
+
+    report([observed[0]]);
+    session.setDetailChannel("connections");
+    session.setDetailChannel("taildrop");
+    await vi.advanceTimersByTimeAsync(150);
+    expect(visible()).toMatchObject({ files: [], omitted: 1, receiving: [], receivingOmitted: 1 });
+
+    session.disconnect();
+    session.connect();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(visible().files.map(({ label }) => label)).toEqual(["completed.dat"]);
+    expect(visible().receiving.map(({ label }) => label)).toEqual(["file-0.dat"]);
+  } finally {
+    session.disconnect();
+    vi.useRealTimers();
+  }
+});
 
 it.each([true, false])("requires both a cancellation acknowledgement and exact subscribed absence (absence first: %s)", async (absenceFirst) => {
   vi.useFakeTimers();
