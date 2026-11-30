@@ -213,7 +213,7 @@ export default function InstancesPage() {
                         <DropdownMenuItem disabled={index === 0} onSelect={() => void change(() => workspace.moveInstance(item.id, -1))}>{t("Move earlier")}</DropdownMenuItem>
                         <DropdownMenuItem disabled={index === profiles.length - 1} onSelect={() => void change(() => workspace.moveInstance(item.id, 1))}>{t("Move later")}</DropdownMenuItem>
                         {workspace.savedCredentialProfiles.includes(item.id) && (
-                          <DropdownMenuItem onSelect={() => void change(() => workspace.forgetProfileCredential(item.id))}>{t("Forget saved credential")}</DropdownMenuItem>
+                          <DropdownMenuItem onSelect={() => void change(() => workspace.forgetProfileCredential(item))}>{t("Forget saved credential")}</DropdownMenuItem>
                         )}
                         <DropdownMenuSeparator />
                         <DropdownMenuItem variant="destructive" onSelect={() => {

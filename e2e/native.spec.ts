@@ -1550,11 +1550,15 @@ test("browser uses the official native service through CORS and built-in dashboa
 
     const canceling = await context.newPage();
     await canceling.addInitScript(() => {
-      crypto.subtle.decrypt = () => new Promise(() => {});
+      crypto.subtle.decrypt = () => {
+        document.documentElement.dataset.fixtureDecrypt = "started";
+        return new Promise(() => {});
+      };
     });
     await canceling.goto(logsUrl);
     const cancel = canceling.getByRole("button", { name: "Cancel connection" });
     await expect(cancel).toBeVisible();
+    await expect(canceling.locator("html")).toHaveAttribute("data-fixture-decrypt", "started");
     const replacement = "+other-tab-id";
     await reopened.evaluate(
       ([key, value]) => localStorage.setItem(key, value),
