@@ -26,6 +26,8 @@ import type { ConnectionTrafficObservation } from "./connection-traffic";
 
 export const LOG_LIMIT = 2000;
 export const CONNECTION_LIMIT = 10000;
+const LOG_MESSAGE_LIMIT = 16384;
+const redactedLog = "[redacted]";
 export interface LogEntry {
   id: number;
   receivedAt: number;
@@ -115,7 +117,8 @@ export function hasCurrentLogs(snapshot: Snapshot) {
 }
 
 function couldRenderSecret(message: string, secret: string) {
-  // Rendering can remove characters and collapse whitespace. Skip styling work for unrelated text.
+  // Unicode composition can change the character sequence, so only reject early on ASCII.
+  if (/\P{ASCII}/u.test(message)) return true;
   let start = 0;
   for (let index = 0; index < secret.length; index++) {
     const character = secret[index];
@@ -127,21 +130,36 @@ function couldRenderSecret(message: string, secret: string) {
   return true;
 }
 
-function projectLogText(raw: string, secret: string): Pick<LogEntry, "message" | "text"> {
-  let safe = raw;
-  if (secret) {
-    const plain = plainLog(raw);
-    safe = (plain.includes(secret) ? plain : raw).replaceAll(secret, "[redacted]");
-  }
-  const message = safe.slice(0, 16384);
-  const text = plainLog(message);
-  if (secret && couldRenderSecret(message, secret)) {
-    const rendered = parseAnsi(message).map((part) => part.text).join("");
-    // Overview collapses whitespace, while Logs retains the original spacing.
-    const compact = rendered.replace(/[\t\n\f\r ]+/g, " ").replace(/^ | $/g, "");
-    if (text.includes(secret) || rendered.includes(secret) || compact.includes(secret)) {
-      return { message: "[redacted]", text: "[redacted]" };
-    }
+function logVisibleCharacters(value: string) {
+  return value.replace(/\p{Default_Ignorable_Code_Point}|(?![\t\n\f\r])\p{Cc}/gu, "").normalize("NFC");
+}
+
+function collapseLogWhitespace(value: string) {
+  return value.replace(/[\t\n\f\r ]+/g, " ");
+}
+
+type LogCredential = { literal: string; visible: string; compact: string };
+
+function containsLogCredential(value: string, credential: LogCredential) {
+  if (value.includes(credential.literal)) return true;
+  if (!credential.visible || !couldRenderSecret(value, credential.compact)) return false;
+  const visible = logVisibleCharacters(value);
+  // Logs keeps spacing. Overview collapses it and removes whitespace at the edges of the line.
+  return visible.includes(credential.visible) || (credential.compact.includes(" ") &&
+    collapseLogWhitespace(visible).replace(/^ | $/g, "").includes(credential.compact));
+}
+
+function projectLogText(raw: string, credential?: LogCredential): Pick<LogEntry, "message" | "text"> {
+  const originalText = credential ? plainLog(raw) : "";
+  const safe = credential ? (originalText.includes(credential.literal) ? originalText : raw)
+    .replaceAll(credential.literal, redactedLog) : raw;
+  const message = safe.slice(0, LOG_MESSAGE_LIMIT);
+  const text = credential && message === raw ? originalText : plainLog(message);
+  // Check both retained projections and the plaintext of a cropped row, where a match may cross the boundary.
+  if (credential && (containsLogCredential(text, credential) ||
+      (message !== text && containsLogCredential(parseAnsi(message).map(({ text }) => text).join(""), credential)) ||
+      (safe.length > LOG_MESSAGE_LIMIT && containsLogCredential(safe === raw ? originalText : plainLog(safe), credential)))) {
+    return { message: redactedLog, text: redactedLog };
   }
   return { message, text };
 }
@@ -154,13 +172,15 @@ export function appendLogs(
   secret = "",
 ): LogEntry[] {
   const base = batch.reset ? [] : current;
+  const visible = secret ? logVisibleCharacters(secret) : "";
+  const credential = secret ? { literal: secret, visible, compact: collapseLogWhitespace(visible) } : undefined;
   return [
     ...base,
     ...batch.messages.slice(-LOG_LIMIT).map((m) => ({
       id: ++sequence.value,
       receivedAt: now,
       level: m.level,
-      ...projectLogText(m.message, secret),
+      ...projectLogText(m.message, credential),
     })),
   ].slice(-LOG_LIMIT);
 }
