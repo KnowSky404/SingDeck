@@ -1,11 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.10.0
 
 - Find retained logs for a current connection's source endpoint from Connection Inspector.
 - Require fresh in-app opt-in after the dashboard observes desktop notification permission revocation.
 - Use redacted text across connection display and search, and check native log text after display transformations.
 - Keep distinct Traffic Analytics labels and focus the updated result after applying a window.
+- Manage saved instances and switch between them with one active workspace. Opt into encrypted per-instance credentials in Instances. The last remembered instance opens automatically, and individual credentials can be forgotten separately.
+- View Tailscale endpoint status and download or delete completed Taildrop files. USB/IP status shows bounded shared-device and device-state counts.
+
+Per-instance credential migration is optional for each browser origin. An older dashboard can connect manually after migration. Reopening this version restores eligible credentials from its separate vault. [Storage and recovery](architecture.md#profile-and-credential-boundaries)
 
 ## 0.9.0
 
