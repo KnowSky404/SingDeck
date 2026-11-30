@@ -67,8 +67,10 @@ export default function Taildrop() {
     const handleHashChange = (event: HashChangeEvent) => {
       if (new URL(event.oldURL).hash !== taildropInboxHash || new URL(event.newURL).hash === taildropInboxHash) return;
       discardVisit();
+      receivingTrigger.current = null;
       setReceivingSelection(undefined);
       setReceivingFeedback(undefined);
+      if (location.hash === taildropInboxHash) heading.current?.focus({ preventScroll: true });
     };
     window.addEventListener("hashchange", handleHashChange);
     return () => {

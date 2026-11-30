@@ -94,6 +94,20 @@ it("bounds receiving rows and keeps private sender identities out of safe progre
   expect(collisionPastCap.rows).toHaveLength(100);
 });
 
+it("omits receiving labels that reflect an opaque sender identity", () => {
+  const files = [
+    receivingFile("file-node-private-a.dat"),
+    receivingFile("file-node%2Dprivate%2Da.dat"),
+    receivingFile("file-node-private-b.dat"),
+    { ...receivingFile("safe.dat", 10n, "node-private-b"), senderName: "node%2Dprivate%2Da" },
+  ];
+  let sequence = 0;
+  const result = projectTaildropReceiving(files, new Map(), () => ++sequence, (text) => text);
+  expect(result.rows).toEqual([{ id: 1, label: "safe.dat", receivedBytes: 10n, size: 300n }]);
+  expect(result.omitted).toBe(3);
+  expect([...result.references.values()].map(({ senderID }) => senderID)).toEqual(["node-private-b"]);
+});
+
 it("validates the declared length, every data frame, and the completed Taildrop response", async () => {
   const message = (size: bigint, data = new Uint8Array()) => create(DownloadTaildropFileChunkSchema, { size, data });
   async function* stream(...messages: ReturnType<typeof message>[]) {

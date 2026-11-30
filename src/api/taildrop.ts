@@ -95,16 +95,23 @@ export function projectTaildropReceiving(
 ) {
   // Names colliding in the full frame remain ambiguous even outside the display limit.
   const ambiguousLabels = ambiguousTaildropLabels(files);
+  const senderIDs = [...new Set(files.map(({ senderID }) => senderID)
+    .filter((id) => id.length > 0 && id.length <= TAILDROP_NAME_LIMIT)
+    .map((id) => id.normalize("NFC")))];
+  const redactReceivingLabel = (text: string) => {
+    const canonical = text.normalize("NFC");
+    return senderIDs.some((id) => canonical.includes(id)) ? "[redacted]" : redact(text);
+  };
   const references = new Map<string, TaildropReceivingReference>();
   for (const { name, senderID, senderName, receivedBytes, size } of files) {
     if (references.size === TAILDROP_INBOX_LIMIT) break;
     if (
       ambiguousLabels.has(taildropDisplayKey(name)) ||
-      !isTaildropFilename(name, redact) || !isTaildropFilename(senderID, redact) ||
+      !isTaildropFilename(name, redactReceivingLabel) || !isTaildropFilename(senderID, redact) ||
       size < -1n || receivedBytes < 0n || (size >= 0n && receivedBytes > size)
     ) continue;
-    const label = taildropLabel(senderName, redact);
-    const sender = label && label !== "[redacted]" && !label.includes(senderID) ? label : undefined;
+    const label = taildropLabel(senderName, redactReceivingLabel);
+    const sender = label && label !== "[redacted]" ? label : undefined;
     // v1.14.0 reports -1 when the sender did not declare an HTTP content length.
     const total = size === -1n ? undefined : size;
     const key = JSON.stringify([senderID, name]);
