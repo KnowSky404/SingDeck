@@ -12,6 +12,7 @@ A web dashboard for **sing-box 1.14.0+ / native Service API 4**. Connect directl
 - Traffic Analytics groups observed bytes and exports a selected window with coverage labels.
 - Live outbound inventory, native network quality and STUN tests, and configuration deprecations reported by the core.
 - Settings adds native Clash Mode and read-only status for configured USB/IP, OpenConnect and OpenVPN services. The workspace includes a Notification Center.
+- Tailscale endpoint status shows the Taildrop unread count and lets you confirm marking the inbox read. In the Taildrop inbox, view receive progress, download completed files, or confirm a transfer cancellation or completed-file deletion.
 - English/简体中文 and light/dark/system themes. On a trusted device, choose **Remember this device** to reconnect when you reopen SingDeck in the same browser.
 - Manage saved endpoints and sample up to two saved inactive instances from **Instances**. On a trusted device, enable per-instance credentials to remember specific instances. SingDeck opens one workspace at a time.
 

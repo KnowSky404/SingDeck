@@ -163,7 +163,24 @@ The synthetic browser cases verify stale confirmations, retaining the observed c
 
 The bundled SingDeck SDK ran against official sing-box 1.14.0/API 4 in an isolated disposable container. It observed an absent provider and completed files with exact names and Unix-second modification times on a configured provider. The download adapter validated the 4,194,357-byte checksum, accepted a zero-byte file and canceled a partial stream without changing the source. The fixture exercised an exact name with spaces and a non-ASCII character, incorrect Bearer rejection and authenticated deletion with live confirmation. The remaining file and its digest were preserved. The container exposed only loopback, and the control listener received zero requests.
 
-Production-preview Chromium passed four separate synthetic browser checks with one worker on desktop and 320 px emulated mobile. They cover explicit save, privacy of receiving records and sender fields, exact endpoint and name requests, stale confirmation, and waiting for the authoritative snapshot. They also verify absent and empty reports, protection against over-limit and truncated downloads, and cancellation on route change. Unit coverage verifies bounded wire frames, byte counts, clean completion, canonical filename collisions, the deletion deadline and stale detail references. [Browser regression](../e2e/taildrop.spec.ts) · [Unit coverage](../tests/taildrop.test.ts)
+Production-preview Chromium passed four synthetic completed-file browser cases with one worker on desktop and 320 px emulated mobile. They cover explicit save, hiding private fields, exact endpoint and name requests, stale confirmation and waiting for the authoritative snapshot. They also verify absent and empty reports, protection against over-limit and truncated downloads, and cancellation on route change. Unit coverage verifies bounded wire frames, byte counts, clean completion, canonical filename collisions, the deletion deadline and stale detail references. [Browser regression](../e2e/taildrop.spec.ts) · [Unit coverage](../tests/taildrop.test.ts)
+
+### Live Taildrop receive cancellation
+
+Stock Headscale 0.29.8, Tailscale 1.102.1 and sing-box 1.14.0/API 4 ran in a disposable private container network with no default IPv4 route or published ports. The userspace sender and receiver shared a disposable owner and used private DERP. The production browser connected to the stock daemon with certificate validation enabled and a fixture-local CA. Two stock CLI processes from the same sender held separate files in flight. The inbox reported both with positive byte counts and unknown totals.
+
+The native API fixture used a wrong sender with the target name and the correct sender with a wrong name. Both transfers stayed active. Canceling with the observed endpoint, exact sender ID and exact filename removed the target and its partial file, and the target sender exited unsuccessfully. The other transfer remained active and completed when its input finished. Its source, on-disk file and native download matched by SHA-256.
+
+Production Chromium at 1280×720 desktop and 320×740 mobile replayed the two active transfers. Dismissal sent zero cancellation requests. Confirmation sent one `CancelTaildropReceiving` with the exact fields observed by the native inbox. The browser and native inboxes both saw the target disappear. The target partial file was removed and the unrelated transfer completed. Its generated source, on-disk file, browser download and native download matched.
+
+| Viewport | Unrelated file size | SHA-256 |
+| --- | --- | --- |
+| Desktop | 262,147 bytes | `565346d25af8756a9580806aa24147ae08410e75128c3a56564fa8a333300b0b` |
+| 320 px mobile | 262,148 bytes | `0c8f55edff67405198ca1f987e96c518da7779a6d838054703dbac877713276c` |
+
+The stock browser replay used `0301f304660b37080fc1ee10f353d14e50ece19d`, tree `224d4a473526a8857eb1e41bdc354044480a176e`. The frozen production manifest SHA-256 was `e2cceb65e79416731738f4d7365b2bb9c342df304bb7f6027c13aa75df15b0fd`. The runner observed no off-fixture browser requests, verified the manifest was unchanged, and removed its container and network.
+
+A separate production-preview run passed all eight synthetic Taildrop cases with one Chromium worker across desktop and 320 px. The incoming cases held the subscribed update after a successful acknowledgment, verified that adjacent receives and completed files stayed available, and checked stale sender identity and rapid route exit and return. Unit cases verify that filtering a row cannot confirm disappearance and that previously observed sender IDs remain private across inbox frames. The UI treats acknowledgment and exact subscribed absence as evidence that the transfer is no longer listed. A transfer can complete before cancellation takes effect. [Browser cases](../e2e/taildrop.spec.ts) · [Unit cases](../tests/taildrop.test.ts)
 
 ### Browser storage research
 
