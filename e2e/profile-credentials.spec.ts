@@ -218,6 +218,33 @@ async function seedInstances(page: Page, baseURL: string) {
   await page.reload();
 }
 
+test("checks an empty credential store while another tab holds the lock", async ({ page, context, baseURL }) => {
+  const peer = await context.newPage();
+  await peer.goto(`${baseURL}/third-party-licenses.txt`);
+  const release = await peer.evaluateHandle(async (name) => {
+    let unlock!: () => void;
+    const held = new Promise<void>((resolve) => { unlock = resolve; });
+    await new Promise<void>((acquired) => {
+      void navigator.locks.request(name, () => {
+        acquired();
+        return held;
+      });
+    });
+    return unlock;
+  }, databaseName);
+  try {
+    await page.goto("/");
+    await expect(page.getByRole("switch", { name: "Remember this device" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Connect", exact: true })).toBeEnabled();
+    expect(await databaseVersion(page)).toBeUndefined();
+    expect(await fixtureRequests(page)).toEqual([]);
+  } finally {
+    await release.evaluate((unlock) => unlock());
+    await release.dispose();
+    await peer.close();
+  }
+});
+
 test("remembers two opted-in instances and revokes credentials by profile or for the site", async ({ page, baseURL }) => {
   await seedInstances(page, baseURL!);
   await manageInstances(page);

@@ -1395,19 +1395,30 @@ test("browser uses the official native service through CORS and built-in dashboa
     await expect(reopened.getByText(/^Authentication failed/)).toBeVisible();
     await expect(tokenInput).toHaveValue("");
     await reopened.unroute(versionRpc);
-    await reopened.reload();
-    await expect(
-      reopened.getByRole("button", { name: "Connect", exact: true }),
-    ).toBeEnabled();
-    await expect(reopened.getByRole("navigation")).toHaveCount(0);
-    expect(
-      await reopened.evaluate(
-        (key) => localStorage.getItem(key),
-        `${markerKey}.revoked.${rejectedId}`,
-      ),
-    ).toBe("1");
-    await releaseRejection();
-    await lockPeer.close();
+    let startupRequests = 0;
+    const countStartupRequest = (request: { url(): string }) => {
+      if (new URL(request.url()).pathname.startsWith("/daemon.StartedService/")) startupRequests++;
+    };
+    reopened.on("request", countStartupRequest);
+    try {
+      await reopened.reload();
+      await expect(
+        reopened.getByRole("button", { name: "Connect", exact: true }),
+      ).toBeEnabled();
+      await expect(reopened.getByRole("switch", { name: "Remember this device" })).toBeVisible();
+      await expect(reopened.getByRole("navigation")).toHaveCount(0);
+      expect(
+        await reopened.evaluate(
+          (key) => localStorage.getItem(key),
+          `${markerKey}.revoked.${rejectedId}`,
+        ),
+      ).toBe("1");
+      expect(startupRequests).toBe(0);
+    } finally {
+      reopened.off("request", countStartupRequest);
+      await releaseRejection();
+      await lockPeer.close();
+    }
 
     let resume!: () => void;
     const resumeOlderConnection = new Promise<void>((resolve) => {

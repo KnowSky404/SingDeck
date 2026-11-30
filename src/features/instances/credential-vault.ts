@@ -76,7 +76,7 @@ function openDatabase(signal: AbortSignal, upgrade?: (
     };
     const abort = () => {
       canceled = true;
-      if (startedUpgrade) {
+      if (upgrade && startedUpgrade) {
         try {
           request.transaction?.abort();
         } catch {
@@ -117,7 +117,7 @@ function openDatabase(signal: AbortSignal, upgrade?: (
       signal.removeEventListener("abort", abort);
       const database = request.result;
       database.onversionchange = () => database.close();
-      if (canceled && !startedUpgrade) database.close();
+      if (canceled && !(upgrade && startedUpgrade)) database.close();
       else resolve(database);
     };
   });
@@ -271,7 +271,7 @@ function isVault(database: IDBDatabase) {
   throw storageFailure();
 }
 
-export async function readCredentialStorageModeUnderLock(signal: AbortSignal): Promise<ProfileStorageMode> {
+export async function readCredentialStorageMode(signal: AbortSignal): Promise<ProfileStorageMode> {
   if (!globalThis.indexedDB) throw storageFailure();
   const database = await openDatabase(signal);
   if (!database) return "legacy";
@@ -280,6 +280,12 @@ export async function readCredentialStorageModeUnderLock(signal: AbortSignal): P
   } finally {
     database.close();
   }
+}
+
+export function readCredentialStorageModeHint(signal?: AbortSignal): Promise<ProfileStorageMode> {
+  // A mode hint only inspects the schema. Actions recheck authority under the shared lock.
+  const deadline = AbortSignal.timeout(3000);
+  return readCredentialStorageMode(signal ? AbortSignal.any([signal, deadline]) : deadline);
 }
 
 export async function readCredentialVaultUnderLock(signal: AbortSignal): Promise<VaultState | undefined> {
