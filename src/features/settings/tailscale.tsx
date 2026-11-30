@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { authenticationErrorMessage } from "@/api/errors";
 import type { InstanceSession } from "@/api/session";
 import type { Snapshot } from "@/api/state";
@@ -25,7 +25,10 @@ const inboxReadMessages = {
 } as const;
 
 type InboxReadSelection = { session: InstanceSession; target: number; unread: number; tag: string };
-type InboxReadFeedback = { session: InstanceSession; status: keyof typeof inboxReadMessages };
+type PendingInboxRead = { session: InstanceSession; status: "pending"; tag: string; visit: AbortController };
+type InboxReadFeedback = PendingInboxRead | {
+  session: InstanceSession; status: Exclude<keyof typeof inboxReadMessages, "pending">; tag?: string;
+};
 
 function hasCurrentInboxReadTarget(snapshot: Snapshot, { target, unread, tag }: InboxReadSelection, unnamedHeading: string) {
   return snapshot.detailChannel === "tailscale" && snapshot.serviceActionsReady &&
@@ -91,18 +94,28 @@ function Topology({ topology, t }: { topology: TailscaleTopology; t: Translate }
 
 export default function TailscaleStatus() {
   const { profile, session, snapshot, disconnecting, t } = useWorkspace();
+  const unnamedHeading = t("Unnamed endpoint");
+  const currentUnnamedHeading = useRef(unnamedHeading);
   const heading = useRef<HTMLHeadingElement>(null);
   const cancelMarkRead = useRef<HTMLButtonElement>(null);
   const markReadTrigger = useRef<HTMLButtonElement>(null);
-  const pendingMarkRead = useRef<AbortController>(null);
+  const pendingMarkRead = useRef<PendingInboxRead>(null);
   const [selection, setSelection] = useState<InboxReadSelection>();
   const [feedback, setFeedback] = useState<InboxReadFeedback>();
+  useLayoutEffect(() => {
+    currentUnnamedHeading.current = unnamedHeading;
+    const pending = pendingMarkRead.current;
+    if (pending?.session === session && hasUnnamedHeadingCollision(snapshot.tailscaleEndpoints, pending.tag, unnamedHeading)) {
+      pendingMarkRead.current = null;
+      pending.visit.abort();
+    }
+  }, [session, snapshot.tailscaleEndpoints, unnamedHeading]);
   useEffect(() => {
     heading.current?.focus({ preventScroll: true });
   }, [session]);
   useEffect(() => {
     function endVisit() {
-      pendingMarkRead.current?.abort();
+      pendingMarkRead.current?.visit.abort();
       pendingMarkRead.current = null;
     }
     const handleHashChange = (event: HashChangeEvent) => {
@@ -122,7 +135,10 @@ export default function TailscaleStatus() {
 
   const action = feedback?.session === session ? feedback.status : undefined;
   const marking = action === "pending";
-  const unnamedHeading = t("Unnamed endpoint");
+  if (feedback?.session === session && feedback.tag && (feedback.status === "pending" || feedback.status === "read") &&
+      hasUnnamedHeadingCollision(snapshot.tailscaleEndpoints, feedback.tag, unnamedHeading)) {
+    setFeedback({ session, status: "unconfirmed" });
+  }
   const selected = selection?.session === session && !disconnecting && hasCurrentInboxReadTarget(snapshot, selection, unnamedHeading)
     ? selection : undefined;
   if (selection && !selected) {
@@ -137,14 +153,13 @@ export default function TailscaleStatus() {
       setFeedback({ session, status: "stale" });
       return;
     }
-    const visit = new AbortController();
-    pendingMarkRead.current = visit;
-    const pending = { session, status: "pending" } as const;
+    const pending = { session, status: "pending", tag: selected.tag, visit: new AbortController() } as const;
+    pendingMarkRead.current = pending;
     setFeedback(pending);
-    void session.markTaildropInboxRead(selected.target, selected.unread, unnamedHeading, visit.signal).then((status) => {
-      if (pendingMarkRead.current !== visit || visit.signal.aborted) return;
+    void session.markTaildropInboxRead(selected.target, selected.unread, () => currentUnnamedHeading.current, pending.visit.signal).then((status) => {
+      if (pendingMarkRead.current !== pending || pending.visit.signal.aborted) return;
       pendingMarkRead.current = null;
-      setFeedback((current) => current === pending ? { session, status } : current);
+      setFeedback((current) => current === pending ? { session, status, tag: pending.tag } : current);
     });
   };
 
