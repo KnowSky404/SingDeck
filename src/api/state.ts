@@ -1,5 +1,5 @@
 import { initialCapabilities, type Capabilities } from "./capabilities";
-import { plainLog } from "@/lib/ansi";
+import { parseAnsi, plainLog } from "@/lib/ansi";
 import type { NotificationEntry } from "./notifications";
 import { create } from "@bufbuild/protobuf";
 import {
@@ -114,6 +114,38 @@ export function hasCurrentLogs(snapshot: Snapshot) {
     !snapshot.streamErrors.logs;
 }
 
+function couldRenderSecret(message: string, secret: string) {
+  // Rendering can remove characters and collapse whitespace. Skip styling work for unrelated text.
+  let start = 0;
+  for (let index = 0; index < secret.length; index++) {
+    const character = secret[index];
+    if (character === " ") continue;
+    const found = message.indexOf(character, start);
+    if (found < 0) return false;
+    start = found + 1;
+  }
+  return true;
+}
+
+function projectLogText(raw: string, secret: string): Pick<LogEntry, "message" | "text"> {
+  let safe = raw;
+  if (secret) {
+    const plain = plainLog(raw);
+    safe = (plain.includes(secret) ? plain : raw).replaceAll(secret, "[redacted]");
+  }
+  const message = safe.slice(0, 16384);
+  const text = plainLog(message);
+  if (secret && couldRenderSecret(message, secret)) {
+    const rendered = parseAnsi(message).map((part) => part.text).join("");
+    // Overview collapses whitespace, while Logs retains the original spacing.
+    const compact = rendered.replace(/[\t\n\f\r ]+/g, " ").replace(/^ | $/g, "");
+    if (text.includes(secret) || rendered.includes(secret) || compact.includes(secret)) {
+      return { message: "[redacted]", text: "[redacted]" };
+    }
+  }
+  return { message, text };
+}
+
 export function appendLogs(
   current: LogEntry[],
   batch: Log,
@@ -124,24 +156,12 @@ export function appendLogs(
   const base = batch.reset ? [] : current;
   return [
     ...base,
-    ...batch.messages.slice(-LOG_LIMIT).map((m) => {
-      const plain = plainLog(m.message);
-      // Formatting can split a token; redact the visible text before it reaches any view.
-      const safe =
-        secret && plain.includes(secret)
-          ? plain.split(secret).join("[redacted]")
-          : secret
-            ? m.message.split(secret).join("[redacted]")
-            : m.message;
-      const message = safe.slice(0, 16384);
-      return {
-        id: ++sequence.value,
-        receivedAt: now,
-        level: m.level,
-        message,
-        text: plainLog(message),
-      };
-    }),
+    ...batch.messages.slice(-LOG_LIMIT).map((m) => ({
+      id: ++sequence.value,
+      receivedAt: now,
+      level: m.level,
+      ...projectLogText(m.message, secret),
+    })),
   ].slice(-LOG_LIMIT);
 }
 

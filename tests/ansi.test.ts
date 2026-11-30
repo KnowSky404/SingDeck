@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { LogLine } from "@/features/logs/log-line";
-import { logSource } from "@/features/logs/log-source";
+import { logSource, matchesLogSourceAddress } from "@/features/logs/log-source";
 import { appendLogs } from "@/api/state";
 import { create } from "@bufbuild/protobuf";
 import { LogSchema, LogLevel } from "@/proto/daemon/started_service_pb";
@@ -81,6 +81,56 @@ describe("safe ANSI log rendering", () => {
     expect(rendered).toContain("&lt;img");
     expect(rendered).not.toContain("<img");
     expect(rendered).not.toContain("private-token");
+  });
+  it("keeps retained renderer and copy text safe while preserving ordinary ANSI and log source", () => {
+    const styled = "\u001b[1mrouter: keep   spacing\u001b[0m";
+    const source = "192.0.2.12:4000";
+    const [folded, ordinary, connection] = appendLogs(
+      [],
+      create(LogSchema, {
+        messages: [
+          "fixture\u001b[1m\t \f text\u001b[0m",
+          styled,
+          `inbound/mixed[local]: inbound connection from ${source}`,
+        ].map((message) => ({ level: LogLevel.INFO, message })),
+      }),
+      { value: 0 },
+      1,
+      "fixture text",
+    );
+    expect(folded).toMatchObject({ message: "[redacted]", text: "[redacted]" });
+    expect(renderToStaticMarkup(createElement(LogLine, { entry: folded }))).toContain("[redacted]");
+    expect(ordinary).toMatchObject({ message: styled, text: "router: keep   spacing" });
+    expect(renderToStaticMarkup(createElement(LogLine, { entry: ordinary }))).toContain("font-weight:700");
+    expect(logSource(connection.text)).toBe("inbound");
+    expect(matchesLogSourceAddress(connection.text, source)).toBe(true);
+    expect(matchesLogSourceAddress(connection.text, "192.0.2.12:400")).toBe(false);
+  });
+  it("checks bounded output after redaction and formatting", () => {
+    const logs = appendLogs(
+      [],
+      create(LogSchema, {
+        messages: [
+          "\u001b[37mfixture text\u001b[0m fixture [37mtext[0m",
+          "\u001b]0;fixture   text" + "x".repeat(16384) + "\u0007",
+        ].map((message) => ({ level: LogLevel.INFO, message })),
+      }),
+      { value: 0 },
+      1,
+      "fixture text",
+    );
+    expect(logs).toMatchObject(Array.from({ length: 2 }, () => ({ message: "[redacted]", text: "[redacted]" })));
+  });
+  it("preserves original spacing when the compact rendering discards a leading space", () => {
+    const message = "  fixture\t\ttext";
+    const [entry] = appendLogs(
+      [],
+      create(LogSchema, { messages: [{ level: LogLevel.INFO, message }] }),
+      { value: 0 },
+      1,
+      " fixture text",
+    );
+    expect(entry).toMatchObject({ message, text: message });
   });
 });
 
