@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { authenticationErrorMessage } from "@/api/errors";
 import type { InstanceSession } from "@/api/session";
 import type { Snapshot } from "@/api/state";
-import { TAILSCALE_ENDPOINT_LIMIT, tailscaleStateLabels, type TailscaleTopology } from "@/api/tailscale";
+import { hasUnnamedHeadingCollision, TAILSCALE_ENDPOINT_LIMIT, tailscaleStateLabels, type TailscaleTopology } from "@/api/tailscale";
 import { useWorkspace } from "@/app/context";
 import { Notice, Panel } from "@/components/shared";
 import { Button } from "@/components/ui/button";
@@ -27,9 +27,10 @@ const inboxReadMessages = {
 type InboxReadSelection = { session: InstanceSession; target: number; unread: number; tag: string };
 type InboxReadFeedback = { session: InstanceSession; status: keyof typeof inboxReadMessages };
 
-function hasCurrentInboxReadTarget(snapshot: Snapshot, { target, unread }: InboxReadSelection) {
+function hasCurrentInboxReadTarget(snapshot: Snapshot, { target, unread, tag }: InboxReadSelection, unnamedHeading: string) {
   return snapshot.detailChannel === "tailscale" && snapshot.serviceActionsReady &&
     !snapshot.authenticationFailed && !snapshot.streamErrors.status && !snapshot.streamErrors.tailscale &&
+    !hasUnnamedHeadingCollision(snapshot.tailscaleEndpoints, tag, unnamedHeading) &&
     snapshot.tailscaleEndpoints?.some(({ taildropReadTarget, unreadFileCount }) =>
       taildropReadTarget === target && unreadFileCount === unread);
 }
@@ -121,7 +122,8 @@ export default function TailscaleStatus() {
 
   const action = feedback?.session === session ? feedback.status : undefined;
   const marking = action === "pending";
-  const selected = selection?.session === session && !disconnecting && hasCurrentInboxReadTarget(snapshot, selection)
+  const unnamedHeading = t("Unnamed endpoint");
+  const selected = selection?.session === session && !disconnecting && hasCurrentInboxReadTarget(snapshot, selection, unnamedHeading)
     ? selection : undefined;
   if (selection && !selected) {
     setSelection(undefined);
@@ -131,7 +133,7 @@ export default function TailscaleStatus() {
   const confirmMarkRead = () => {
     if (!selected || marking || pendingMarkRead.current) return;
     setSelection(undefined);
-    if (location.hash !== tailscaleStatusHash || !hasCurrentInboxReadTarget(session.getSnapshot(), selected)) {
+    if (location.hash !== tailscaleStatusHash || !hasCurrentInboxReadTarget(session.getSnapshot(), selected, unnamedHeading)) {
       setFeedback({ session, status: "stale" });
       return;
     }
@@ -139,7 +141,7 @@ export default function TailscaleStatus() {
     pendingMarkRead.current = visit;
     const pending = { session, status: "pending" } as const;
     setFeedback(pending);
-    void session.markTaildropInboxRead(selected.target, selected.unread, visit.signal).then((status) => {
+    void session.markTaildropInboxRead(selected.target, selected.unread, unnamedHeading, visit.signal).then((status) => {
       if (pendingMarkRead.current !== visit || visit.signal.aborted) return;
       pendingMarkRead.current = null;
       setFeedback((current) => current === pending ? { session, status } : current);
@@ -188,7 +190,7 @@ export default function TailscaleStatus() {
         <ul className="divide-y">
           {endpoints.map(({ tag, state, unreadFileCount, taildropReadTarget, topology, topologyLimited }, index) => (
             <li key={`${tag}-${index}`} className="space-y-2 py-3">
-              <h3 className="font-medium wrap-anywhere">{tag || t("Unnamed endpoint")}</h3>
+              <h3 className="font-medium wrap-anywhere">{tag || unnamedHeading}</h3>
               <dl className="detail-list">
                 <div>
                   <dt>{t("Backend state")}</dt>
@@ -201,11 +203,12 @@ export default function TailscaleStatus() {
                   </div>
                 )}
               </dl>
-              {taildropReadTarget !== undefined && unreadFileCount !== undefined && unreadFileCount > 0 && (
+              {taildropReadTarget !== undefined && unreadFileCount !== undefined && unreadFileCount > 0 &&
+                !hasUnnamedHeadingCollision(endpoints, tag, unnamedHeading) && (
                 <div className="button-row">
                   <Button key={taildropReadTarget} variant="outline" disabled={disconnecting || marking} onClick={(event) => {
                     const next = { session, target: taildropReadTarget, unread: unreadFileCount, tag };
-                    if (location.hash !== tailscaleStatusHash || !hasCurrentInboxReadTarget(session.getSnapshot(), next)) {
+                    if (location.hash !== tailscaleStatusHash || !hasCurrentInboxReadTarget(session.getSnapshot(), next, unnamedHeading)) {
                       setFeedback({ session, status: "stale" });
                       return;
                     }
@@ -255,7 +258,7 @@ export default function TailscaleStatus() {
           <DialogHeader>
             <DialogTitle>{t("Mark inbox read?")}</DialogTitle>
             <DialogDescription className="wrap-anywhere">
-              {selected && <><bdi className="font-medium">{selected.tag || t("Unnamed endpoint")}</bdi>{". "}</>}
+              {selected && <><bdi className="font-medium">{selected.tag}</bdi>{". "}</>}
               {t("This clears the unread state for this endpoint across dashboards. Files stay in the inbox.")}
             </DialogDescription>
           </DialogHeader>

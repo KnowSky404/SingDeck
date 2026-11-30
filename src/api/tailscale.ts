@@ -283,6 +283,13 @@ function displayKey(tag: string) {
   return normalizedLabel(tag).replace(/\s+/gu, " ");
 }
 
+export function hasUnnamedHeadingCollision(
+  endpoints: readonly TailscaleEndpoint[] | undefined, tag: string, unnamedHeading: string,
+) {
+  // The projector already checks collisions between explicit labels. Include the page's localized fallback.
+  return displayKey(tag) === displayKey(unnamedHeading) && endpoints?.some((row) => !row.tag) === true;
+}
+
 function displayEndpointTag(tag: string, redact: (value: string) => string) {
   if (tag.length > endpointTagScanLimit) return "[redacted]";
   const visible = visibleLabel(tag);
