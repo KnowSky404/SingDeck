@@ -8,6 +8,7 @@ import {
   type Group,
   type GroupItem,
 } from "@/proto/daemon/started_service_pb";
+import { GrpcWebResponseLimitError } from "./bounded-grpc-web";
 import { normalizeBearerToken, redactSecret, type SingBoxClient } from "./client";
 import {
   capabilityFailure,
@@ -1398,9 +1399,9 @@ export class InstanceSession {
         const error = reason instanceof ConnectError || reason instanceof CompatibilityError
           ? reason
           : caught;
-        const message =
-          error instanceof CompatibilityError
-            ? error.message
+        const tailscaleOverLimit = channel === "tailscale" && error instanceof GrpcWebResponseLimitError;
+        const message = error instanceof CompatibilityError ? error.message
+          : tailscaleOverLimit ? "Tailscale status exceeded the dashboard's response size limit."
             : describeError(error);
         const capability = streamCapabilities[channel];
         if (capability) this.setCapability(capability, capabilityFailure(error));
@@ -1424,6 +1425,7 @@ export class InstanceSession {
         const retry =
           this.profile.preferences.autoReconnect &&
           canRetry(error) &&
+          !tailscaleOverLimit &&
           !(error instanceof CompatibilityError);
         if (channel === "status" && native)
           this.nativeStatusRecovery = retry ? {} : undefined;

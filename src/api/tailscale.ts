@@ -4,10 +4,14 @@ import { safeNativeText } from "./notifications";
 export const TAILSCALE_ENDPOINT_LIMIT = 64;
 export const TAILSCALE_PEER_LIMIT = 128;
 const TAILSCALE_GROUP_LIMIT = 32;
-const privateFieldLimit = 8192;
-const privatePartLimit = 2048;
+const privateFieldLimit = 32_768;
+const privatePartLimit = 8192;
 const privateFieldLength = 2048;
+const privatePartsLengthLimit = 512 * 1024;
 const shortName = /^[A-Za-z](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/u;
+const ipv4Alias = /(?:^|[^a-z0-9])(?:\d{1,3}[.-]){3}\d{1,3}(?=$|[^a-z0-9])/u;
+const expandedIpv6Alias = /(?:^|[^a-z0-9])(?:[a-f0-9]{1,4}[-:]){7}[a-f0-9]{1,4}(?=$|[^a-z0-9])/u;
+const compressedIpv6Literal = /(?:^|[^a-z0-9])[a-f0-9]{0,4}(?::[a-f0-9]{1,4}){0,6}::(?:[a-f0-9]{1,4}:){0,6}[a-f0-9]{0,4}(?=$|[^a-z0-9])/u;
 
 // Backend states recognized by sing-box v1.14.0 in experimental/locale/locale.go.
 export const tailscaleStateLabels = {
@@ -44,7 +48,7 @@ export type TailscaleEndpoint = Readonly<{
 
 function* peerPrivateFields(peer?: TailscalePeer) {
   if (!peer) return;
-  yield peer.stableID;
+  yield { stableID: peer.stableID };
   yield peer.os;
   // Only exempt the DNS label that agrees with the separate hostname field.
   const suffix = peer.dnsName.indexOf(".");
@@ -69,7 +73,9 @@ function* topologyPrivateFields(endpoints: readonly EndpointObservation[]) {
     yield* peerPrivateFields(endpoint.self);
     yield* peerPrivateFields(endpoint.exitNode);
     for (const group of endpoint.userGroups ?? []) {
-      yield group.userID === 0n ? "" : group.userID.toString();
+      // Short decimal group IDs often overlap ordinary endpoint numbers.
+      const userID = group.userID.toString();
+      if (userID.length >= 4) yield userID;
       yield group.loginName;
       yield group.displayName;
       yield group.profilePicURL;
@@ -81,9 +87,9 @@ function* topologyPrivateFields(endpoints: readonly EndpointObservation[]) {
 function* privateLabelParts(value: string) {
   for (let depth = 0; depth <= 2; depth++) {
     const normalized = value.normalize("NFKC").toLowerCase();
-    // Match a hostname-compatible address alias as a unit rather than treating each octet as private.
+    // Also retain the reported address's hyphenated spelling as a unit.
     if (/^(?:\d{1,3}\.){3}\d{1,3}$/u.test(normalized) || /^[\da-f]{0,4}:(?:[\da-f]{0,4}:)+[\da-f]{0,4}$/u.test(normalized)) {
-      yield normalized.replace(/[.:]+/gu, "-");
+      yield normalized.replace(/^[.:]+|[.:]+$/gu, "").replace(/[.:]+/gu, "-");
       return;
     }
     yield* normalized.match(/[a-z0-9-]+/gu) ?? [];
@@ -96,39 +102,53 @@ function* privateLabelParts(value: string) {
 
 /** Retains private label components observed on the current connection, including omitted rows. */
 export class TailscaleTopologyPrivacy {
-  private readonly parts = new Set<string>();
+  private readonly parts = new Map<string, boolean>();
+  private partsLength = 0;
   private limited = false;
 
   clear() {
     this.parts.clear();
+    this.partsLength = 0;
     this.limited = false;
+  }
+
+  private withhold() {
+    this.clear();
+    this.limited = true;
+    return false;
   }
 
   retain(endpoints: readonly EndpointObservation[]) {
     if (this.limited) return false;
     let scanned = 0;
     for (const field of topologyPrivateFields(endpoints)) {
-      if (++scanned > privateFieldLimit || field.length > privateFieldLength) {
-        this.limited = true;
-        return false;
-      }
-      for (const part of privateLabelParts(field)) {
-        if (part.length > 63 || this.parts.has(part)) continue;
-        if (this.parts.size === privatePartLimit) {
-          this.limited = true;
-          return false;
+      const opaque = typeof field !== "string";
+      const value = opaque ? field.stableID : field;
+      if (++scanned > privateFieldLimit || value.length > privateFieldLength) return this.withhold();
+      for (const part of privateLabelParts(value)) {
+        if (!part) continue;
+        const substring = opaque || part.length >= 4 || part.includes("-");
+        const previous = this.parts.get(part);
+        if (previous === true || previous === substring) continue;
+        if (previous === undefined) {
+          if (this.parts.size === privatePartLimit || this.partsLength + part.length > privatePartsLengthLimit)
+            return this.withhold();
+          this.partsLength += part.length;
         }
-        this.parts.add(part);
+        this.parts.set(part, substring);
       }
     }
     return true;
   }
 
-  allows(name: string) {
-    const normalized = name.toLowerCase();
-    const words = normalized.split("-");
-    for (const part of this.parts) {
-      if (part.length >= 3 ? normalized.includes(part) : words.includes(part)) return false;
+  allows(label: string) {
+    if (this.limited) return false;
+    const normalized = label.normalize("NFKC").toLowerCase();
+    if (ipv4Alias.test(normalized) || expandedIpv6Alias.test(normalized) || compressedIpv6Literal.test(normalized))
+      return false;
+    const words = normalized.split(/[^a-z0-9]+/u);
+    for (const [part, substring] of this.parts) {
+      if (substring ? normalized.includes(part) : words.includes(part)) return false;
     }
     return true;
   }
@@ -144,16 +164,16 @@ export function tailscaleEndpoints(
   registerReadTarget?: (tag: string, unread: number) => number,
   privacy = new TailscaleTopologyPrivacy(),
 ): TailscaleEndpoint[] {
-  const redactLabel = (value: string) => /tskey-[\w-]+/iu.test(value) ? "[redacted]" : redact(value);
   const canProject = privacy.retain(endpoints);
-  const cleanName = (name: string) => shortName.test(name) && safeNativeText(name, redactLabel, 63) === name &&
-    privacy.allows(name) ? name : undefined;
+  const redactLabel = (value: string) => /tskey-[\w-]+/iu.test(value) || !privacy.allows(value) ? "[redacted]" : redact(value);
+  const cleanName = (name: string) => shortName.test(name) && safeNativeText(name, redactLabel, 63) === name
+    ? name : undefined;
   const remaining = { peers: TAILSCALE_PEER_LIMIT, groups: TAILSCALE_GROUP_LIMIT };
   const bounded = endpoints.slice(0, TAILSCALE_ENDPOINT_LIMIT);
   const rows = bounded.map<TailscaleEndpoint>((endpoint) => {
     const { endpointTag, backendState } = endpoint;
     const state = Object.hasOwn(tailscaleStateLabels, backendState) ? backendState as BackendState : "Unknown";
-    const tag = safeNativeText(endpointTag, redactLabel, 160);
+    const tag = endpointTag ? safeNativeText(endpointTag, redactLabel, 160) : "";
     if (state !== "Running") return { tag, state };
     if (!canProject) return { tag, state, topologyLimited: true };
     const topology = projectTopology(endpoint, remaining, cleanName);
@@ -189,7 +209,7 @@ function projectTopology(
 
   const labels = new Set<string>();
   const duplicateLabels = new Set<string>();
-  let exitMatches = 0;
+  let exitMatches = exitNode?.stableID && self?.stableID === exitNode.stableID ? 1 : 0;
   const countLabel = (name: string) => {
     if (!shortName.test(name)) return;
     const key = name.toLowerCase();

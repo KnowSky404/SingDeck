@@ -193,6 +193,32 @@ it("rejects an old confirmation after another client clears unread or the detail
   }
 });
 
+it("revokes a mark-read target as soon as its label reflects newly observed private identity", async () => {
+  vi.useFakeTimers();
+  const { session, markRead, report, readTarget } = observeTaildropUnread(async () => create(EmptySchema));
+  try {
+    session.connect();
+    session.setDetailChannel("tailscale");
+    await vi.advanceTimersByTimeAsync(500);
+    const target = readTarget()!;
+    expect(target).toBeGreaterThan(0);
+
+    const reflected = { ...fileCapableEndpoint("receiver-a", 1), self: { stableID: "receiver-a" } };
+    report([reflected]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readTarget()).toBe(target);
+    await expect(session.markTaildropInboxRead(target, 1)).resolves.toBe("stale");
+    expect(markRead).not.toHaveBeenCalled();
+
+    report([fileCapableEndpoint("receiver-a", 1)]);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(session.getSnapshot().tailscaleEndpoints).toEqual([{ tag: "[redacted]", state: "Running" }]);
+  } finally {
+    session.disconnect();
+    vi.useRealTimers();
+  }
+});
+
 it("treats an acknowledged operation without zero as unconfirmed and drops an ambiguous target in flight", async () => {
   vi.useFakeTimers();
   const { session, markRead, report, readTarget } = observeTaildropUnread(async () => create(EmptySchema));

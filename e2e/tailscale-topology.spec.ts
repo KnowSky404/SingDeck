@@ -87,7 +87,9 @@ function createTopologyFixture(origin: string, token: string, initial: StatusUpd
     canceled: () => canceled,
     publish(update: StatusUpdate) {
       if (!activeStatus) throw new Error("Expected a live Tailscale subscription.");
-      activeStatus.write(statusFrame(update));
+      const encoded = statusFrame(update);
+      activeStatus.write(encoded);
+      return encoded.readUInt32BE(1);
     },
     close: () => new Promise<void>((closed) => {
       server.close(() => closed());
@@ -122,6 +124,7 @@ test("shows read-only Tailscale topology from the current subscription without p
   const privateMarker = "synthetic-tailnet-private";
   const selfAddress = "192.0.2.10";
   const peerAddress = "2001:db8::11";
+  const expandedAddressAlias = "node-2001-db8-0-0-0-0-0-11";
   const studioID = `${privateMarker}-studio-id`;
   const compatibilityAlias = `ſ${studioID.slice(1)}`;
   const portableID = `${privateMarker}-portable-id`;
@@ -150,7 +153,7 @@ test("shows read-only Tailscale topology from the current subscription without p
       exitNode: { stableID: studioID, hostName: studio.hostName, tailscaleIPs: [peerAddress], online: true },
     }],
   });
-  const privateValues = [privateMarker, token, selfAddress, peerAddress, compatibilityAlias];
+  const privateValues = [privateMarker, token, selfAddress, peerAddress, compatibilityAlias, expandedAddressAlias];
   try {
     await openSettings(page, fixture);
     const entry = page.getByRole("link", { name: "Tailscale endpoint status", exact: true });
@@ -184,19 +187,23 @@ test("shows read-only Tailscale topology from the current subscription without p
     await expect(studioLabel).toHaveCount(2);
 
     fixture.publish({ endpoints: [{
-      endpointTag, backendState: "Running", self,
+      endpointTag: `endpoint-${studioID}`, backendState: "Running", self: { ...self, stableID: portableID },
       userGroups: [{ userID: 62n, peers: [
         portable,
         { hostName: studioID, stableID: "replacement-node-id", online: true },
         { hostName: compatibilityAlias, stableID: "replacement-alias-id", online: false },
+        { hostName: expandedAddressAlias, stableID: "replacement-address-id", online: false },
       ] }],
-      exitNode: { stableID: `${privateMarker}-unresolved-exit`, online: true },
+      exitNode: { stableID: portableID, online: true },
     }] });
     await expect(page.getByText("Exit node selected", { exact: true })).toBeVisible();
+    await expect(page.getByText("Running", { exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: endpointTag, exact: true })).toHaveCount(0);
     await expect(studioLabel).toHaveCount(0);
-    await expect(portableLabel).toBeVisible();
+    await expect(portableLabel).toHaveCount(1);
     await expect(page.getByText("Peer 2", { exact: true })).toBeVisible();
     await expect(page.getByText("Peer 3", { exact: true })).toBeVisible();
+    await expect(page.getByText("Peer 4", { exact: true })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Peer group 2", exact: true })).toHaveCount(0);
     await expectPrivateFieldsHidden(page, privateValues);
 
@@ -212,6 +219,88 @@ test("shows read-only Tailscale topology from the current subscription without p
     await expect(entry).toBeFocused();
     await expect.poll(fixture.canceled).toBe(1);
     expect(fixture.subscriptions()).toBe(1);
+    expect(fixture.unexpectedMethods).toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("keeps endpoint status on a large valid snapshot and explains an oversized response", async ({ page, baseURL, isMobile }) => {
+  if (!baseURL) throw new Error("The Playwright app URL is required.");
+  if (isMobile) await page.setViewportSize({ width: 320, height: 740 });
+  const token = randomBytes(24).toString("hex");
+  const initialTag = "initial-fleet";
+  const largeTag = "reported-fleet";
+  const fixture = createTopologyFixture(new URL(baseURL).origin, token, {
+    endpoints: [{ endpointTag: initialTag, backendState: "NeedsLogin" }],
+  });
+  const peers = Array.from({ length: 1500 }, (_, index) => {
+    const hostName = `test-workstation-${String(index).padStart(4, "0")}`;
+    return {
+      hostName,
+      dnsName: `${hostName}.isolated-topology-fixture-scope.example-fixture-tailnet.test`,
+      os: "linux",
+      tailscaleIPs: [`100.64.${Math.floor(index / 250)}.${index % 250 + 1}`, `2001:db8::${(index + 1).toString(16)}`],
+      online: index % 2 === 0,
+      active: true,
+      rxBytes: 65_536n + BigInt(index),
+      txBytes: 131_072n + BigInt(index),
+      keyExpiry: 1_795_608_000n,
+      stableID: `synthetic-native-stable-node-id-${(index + 1).toString(36).padStart(12, "0")}`,
+      lastSeen: 1_735_689_600n,
+      canReceiveFiles: true,
+    };
+  });
+  try {
+    await openSettings(page, fixture);
+    await page.getByRole("link", { name: "Tailscale endpoint status", exact: true }).press("Enter");
+    await expect(page.getByRole("heading", { name: initialTag, exact: true })).toBeVisible();
+    await expect(page.getByText("Login required", { exact: true })).toBeVisible();
+
+    const running = {
+      endpointTag: largeTag, backendState: "Running", canShareFiles: true, unreadFileCount: 3,
+      userGroups: [{ userID: 31n, peers }],
+    };
+    const largeBytes = fixture.publish({ endpoints: [running] });
+    expect(largeBytes).toBeGreaterThan(256 * 1024);
+    await expect(page.getByText("Running", { exact: true })).toBeVisible();
+    const largeHeading = page.getByRole("heading", { name: largeTag, exact: true });
+    await expect(largeHeading).toBeVisible();
+    await expect(page.getByRole("heading", { name: initialTag, exact: true })).toHaveCount(0);
+    const truncated = page.getByText("Some peers could not be displayed.", { exact: true });
+    const unavailable = page.getByText("Topology details unavailable.", { exact: true });
+    await expect(truncated).toBeVisible();
+    await expect(unavailable).toHaveCount(0);
+    const peerRows = page.getByRole("heading", { name: "Peer group 1", exact: true }).locator("..").getByRole("listitem");
+    await expect(peerRows).toHaveCount(128);
+    await expectPrivateFieldsHidden(page, [token, peers[0].stableID, peers.at(-1)!.stableID]);
+    expect(fixture.subscriptions()).toBe(1);
+    expect(fixture.canceled()).toBe(0);
+
+    const endpoint = largeHeading.locator("..");
+    await expect(endpoint.getByText("Unread Taildrop files", { exact: true })).toBeVisible();
+    await expect(endpoint.getByText("3", { exact: true })).toBeVisible();
+    await endpoint.getByRole("button", { name: "Mark inbox read", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Mark inbox read?", exact: true });
+    await expect(dialog.getByText(largeTag, { exact: true })).toBeVisible();
+    fixture.publish({ endpoints: [{ ...running, self: { stableID: largeTag } }] });
+    await expect(dialog).toBeHidden();
+    await expect(largeHeading).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "[redacted]", exact: true })).toBeVisible();
+    await expect(page.getByText("Running", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Mark inbox read", exact: true })).toHaveCount(0);
+    await expectPrivateFieldsHidden(page, [largeTag]);
+    expect(fixture.unexpectedMethods).toEqual([]);
+
+    const oversizedMarker = "synthetic-oversized-status-detail";
+    const oversizedBytes = fixture.publish({ endpoints: [{
+      endpointTag: oversizedMarker, backendState: "Running", stateText: oversizedMarker.repeat(140_000),
+    }] });
+    expect(oversizedBytes).toBeGreaterThan(4 * 1024 * 1024);
+    await expect(page.getByText("Tailscale status exceeded the dashboard's response size limit.", { exact: true })).toBeVisible();
+    await expect(truncated.or(unavailable)).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: largeTag, exact: true })).toHaveCount(0);
+    await expectPrivateFieldsHidden(page, [oversizedMarker]);
     expect(fixture.unexpectedMethods).toEqual([]);
   } finally {
     await fixture.close();
