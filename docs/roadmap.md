@@ -16,7 +16,7 @@ Versions are targets. Work is accepted against its phase criteria before moving 
 ## Next delivery sequence
 
 1. **Advance Phase 4 using verified service capabilities.** Use the [RPC matrix](native-api-capabilities.md) to track Tailscale topology and actions, VPN challenges, and browser bidirectional features. Each capability needs its own applicable fixture and browser transport evidence.
-2. **Close Phase 5 against the release candidate.** Recheck the merged connection and log display protections alongside physical mobile installation and the candidate's browser, hosting and recovery paths. Use prior workload evidence where the tested inputs still apply. [Display protection verification](verification.md#credential-handling-and-dependency-audit) · [Release and deployment gates](development.md#candidates-and-publication)
+2. **Close Phase 5 against the release candidate.** Recheck the merged connection and log display protections alongside physical mobile installation and the candidate's browser, hosting and recovery paths. Use prior workload evidence where the tested inputs still apply. [Display protection verification](verification.md#credential-handling-and-dependency-audit) · [Physical Android acceptance](verification.md#physical-android-chrome-acceptance) · [Release and deployment gates](development.md#candidates-and-publication)
 
 On another machine, follow the [development setup](development.md), verify current `origin/main` and its CI, then create an isolated worktree for the selected task. Reconcile imported candidate commits and carried review cycles with the current base before editing. Record the exact source and verification in the PR or per-worktree notes.
 

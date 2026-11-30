@@ -499,6 +499,28 @@ The 55-file `2350f21` production preview passed the same six checks. A separate 
 
 Runtime Monitor and the Overview Traffic activity chart offer 1, 3 and 5 minute history windows for the current visit. Both start with the configured profile window. Display settings can choose a preferred native landing page. On the first verified native workspace entry, an empty hash uses that preference. An explicit hash takes priority, and Demo starts on its explicit Overview route. The fallback is Overview. Returning to an earlier blank history entry follows the normal Overview route. The landing-page preference is stored separately from the exported display settings. Runtime history is bounded and held in the active session. Distinct manifest identities on one origin still share that origin's storage boundary. [Runtime Monitor](../src/features/dashboard/runtime-monitor.tsx) · [Overview](../src/features/dashboard/page.tsx) · [Architecture](architecture.md)
 
+### Physical Android Chrome acceptance
+
+Physical Android Chrome acceptance is pending. Use the exact frozen release candidate on a trusted HTTPS test origin and record the mount it serves. Use Chrome's normal certificate and network permission settings. For the native case, use an owned test core with synthetic traffic and a disposable Bearer token. Record the core version and API revision. [Installation and deployment](deployment.md#install-the-dashboard) · [Candidate gates](development.md#candidates-and-publication)
+
+1. Open the candidate in Android Chrome and use its **Install app** or **Add to Home screen** menu to confirm installation. Record the wording Chrome shows. Verify the SingDeck icon appears in the system launcher, then leave Chrome and launch from that icon. Check the expected mount and app window without Chrome's tab and address bars. If Chrome offers or opens a tab shortcut, record that outcome separately. A debugger, when available, can confirm `matchMedia("(display-mode: standalone)").matches`.
+2. Open **Explore demo** from the installed app. Verify Overview updates and Connections opens. Switch to another app, lock the phone for at least five minutes, and return through the SingDeck icon. Record the elapsed time, whether Android resumed the app or reloaded it, and how you got fresh Demo updates after returning. Treat a reload after process eviction as a new visit.
+3. Connect the installed app to the owned test core. Confirm live Status samples on Overview or Runtime Monitor and observe a synthetic connection on Connections. Repeat the background and return check with the native workspace open. Record whether the session resumed or required a new connection and which fresh samples confirmed recovery.
+4. While the native workspace is open, temporarily disconnect the phone from the test core and verify the visible loss of current data or connection. Restore access and observe a fresh Status sample and fresh Connections data. Record whether the configured reconnect preference recovered automatically or required an explicit reconnect, plus any certificate or network permission prompt. Verify stale connection actions stay unavailable until fresh data arrives.
+
+Copy the table into the candidate verification record and fill it from the device run. Use only sanitized observations. Omit secrets, private URLs and addresses, account details, and real connection records or logs from screenshots or shared evidence.
+
+| Evidence | Record |
+| --- | --- |
+| Candidate and hosting | Tag or full source SHA, SHA-256 of the tested artifact or build-file manifest, hosting type and mount path |
+| Physical device | Test date, Android version, device model, and full Chrome version and channel |
+| Install and launch | Pending. Chrome prompt, launcher icon, and installed launch mode |
+| Demo foreground recovery | Pending. Background duration, resume or reload, and fresh Demo updates |
+| Native streams and foreground recovery | Pending. Core and API versions, background duration, resume or reload, and current Status and synthetic Connections before and after return |
+| Native network recovery | Pending. Outage and recovery behavior, fresh Status and Connections evidence, reconnect preference, and observed prompts |
+
+Physical iOS installation and recovery remain pending as a separate device check.
+
 ### Overview card layout
 
 Customize Overview reorders the four metric cards and four detail panels in their respective groups. Detail panels can move between rows. Changes apply immediately and follow the browser origin. Reset layout restores the original order. The preference stores the card IDs. An unreadable or invalid preference uses the original order, and a write failure leaves the selected layout usable while this Overview is open.
