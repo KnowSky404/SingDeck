@@ -739,6 +739,56 @@ describe("session lifecycle", () => {
     await expect(s.closeAllConnections().catch(describeError)).resolves.toBe("Wait for the connection list to refresh, then try again.");
     expect(closeAllConnections).not.toHaveBeenCalled();
   });
+  it("checks pending connection generations and log readiness before a source lookup", async () => {
+    vi.useFakeTimers();
+    const firstSource = "127.0.0.1:50001";
+    const nextSource = "127.0.0.1:50002";
+    const connectionFrame = (source: string) => create(ConnectionEventsSchema, {
+      reset: true,
+      events: [{ id: "active", connection: create(ConnectionSchema, { id: "active", source }) }],
+    });
+    const s = session(undefined, {
+      ...createMockClient(),
+      async *subscribeConnections(_, options) {
+        const signal = options!.signal!;
+        yield connectionFrame(firstSource);
+        await delay(500, signal);
+        yield connectionFrame(nextSource);
+        await delay(60_000, signal);
+      },
+      async *subscribeLog(_, options) {
+        const signal = options!.signal!;
+        await delay(250, signal);
+        yield create(LogSchema, { reset: true });
+        await delay(60_000, signal);
+      },
+    });
+    s.connect();
+    await vi.advanceTimersByTimeAsync(200);
+    const withoutLogs = s.getSnapshot();
+    expect(withoutLogs.serviceActionsReady).toBe(true);
+    expect(withoutLogs.loaded.connections).toBe(true);
+    expect(withoutLogs.loaded.logs).toBeFalsy();
+    expect(s.canSearchLogSource("active", firstSource, withoutLogs)).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(200);
+    const beforeReset = s.getSnapshot();
+    expect(beforeReset.loaded.logs).toBe(true);
+    expect(s.canSearchLogSource("active", firstSource, beforeReset)).toBe(true);
+    expect(s.canSearchLogSource("active", nextSource, beforeReset)).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(s.getSnapshot().connections.get("active")?.source).toBe(firstSource);
+    expect(s.getSnapshot().connectionGeneration).toBe(beforeReset.connectionGeneration);
+    expect(s.canSearchLogSource("active", firstSource, beforeReset)).toBe(false);
+    expect(s.canSearchLogSource("active", nextSource, beforeReset)).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(100);
+    const afterReset = s.getSnapshot();
+    expect(afterReset.connectionGeneration).toBe(beforeReset.connectionGeneration + 1);
+    expect(s.canSearchLogSource("active", firstSource, afterReset)).toBe(false);
+    expect(s.canSearchLogSource("active", nextSource, afterReset)).toBe(true);
+  });
   it("keeps published connection maps and rows immutable across a forced flush", async () => {
     vi.useFakeTimers();
     const closeAllConnections = vi.fn().mockResolvedValue(create(EmptySchema));
