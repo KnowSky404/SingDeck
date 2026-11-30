@@ -189,6 +189,7 @@ export function ChannelState({
                 outbounds: "Outbounds",
                 clashMode: "Clash Mode",
                 usbip: "USB/IP server status",
+                tailscale: "Tailscale endpoint status",
                 openconnect: "OpenConnect",
                 openvpn: "OpenVPN",
                 logs: "Logs",

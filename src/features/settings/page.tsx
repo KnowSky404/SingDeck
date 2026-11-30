@@ -77,19 +77,21 @@ function ClashMode() {
   );
 }
 
-export default function Settings({ restoreVpnFocus }: { restoreVpnFocus: boolean }) {
+export default function Settings({ restoreStatusFocus }: { restoreStatusFocus?: "vpn" | "tailscale" }) {
   const { profile, snapshot, t } = useWorkspace();
   const vpnLink = useRef<HTMLAnchorElement>(null);
+  const tailscaleLink = useRef<HTMLAnchorElement>(null);
+  const nativeServicesTitle = useRef<HTMLSpanElement>(null);
   useEffect(() => {
-    const link = vpnLink.current;
-    if (!restoreVpnFocus || !link) return;
+    if (!restoreStatusFocus) return;
     const frame = requestAnimationFrame(() => {
-      if (location.hash !== "#/settings" || !link.isConnected || document.activeElement !== document.body) return;
-      link.focus({ preventScroll: true });
-      link.scrollIntoView({ block: "center" });
+      const target = restoreStatusFocus === "vpn" ? vpnLink.current : tailscaleLink.current ?? nativeServicesTitle.current;
+      if (location.hash !== "#/settings" || !target?.isConnected || document.activeElement !== document.body) return;
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: "center" });
     });
     return () => cancelAnimationFrame(frame);
-  }, [restoreVpnFocus]);
+  }, [restoreStatusFocus]);
   return (
     <>
       <PageHeading title={t("Settings")} />
@@ -157,7 +159,7 @@ export default function Settings({ restoreVpnFocus }: { restoreVpnFocus: boolean
         <DisplayPreferenceFiles />
         {snapshot.capabilities.clashMode.status === "supported" && <ClashMode />}
         {profile.mode === "native" && (
-          <Panel title="Native services">
+          <Panel title={<span ref={nativeServicesTitle} tabIndex={-1}>{t("Native services")}</span>}>
             <div className="button-row">
               {snapshot.capabilities.usbip.status === "unavailable" ||
               snapshot.capabilities.usbip.status === "unsupported" ? (
@@ -170,6 +172,14 @@ export default function Settings({ restoreVpnFocus }: { restoreVpnFocus: boolean
               <Button variant="outline" asChild>
                 <a ref={vpnLink} href="#/settings/vpn/openconnect">{t("VPN endpoint status")}</a>
               </Button>
+              {snapshot.capabilities.tailscale.status === "unavailable" ||
+              snapshot.capabilities.tailscale.status === "unsupported" ? (
+                <p>{t("Tailscale status is unavailable on this instance.")}</p>
+              ) : (
+                <Button variant="outline" asChild>
+                  <a ref={tailscaleLink} href="#/settings/tailscale">{t("Tailscale endpoint status")}</a>
+                </Button>
+              )}
             </div>
           </Panel>
         )}

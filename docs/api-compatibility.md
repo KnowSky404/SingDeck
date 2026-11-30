@@ -49,6 +49,7 @@ Authorization and session redaction use the same effective Bearer token. Trailin
 | SubscribeClashMode | Empty | stream ClashMode; initial and changed mode, with an empty mode during a service stop |
 | SetClashMode | mode (field 3) | Empty; the core may acknowledge an unknown name without changing mode |
 | GetStartedAt | Empty | startedAt Unix **milliseconds**, used for uptime |
+| SubscribeTailscaleStatus | Empty | stream TailscaleStatusUpdate with configured Tailscale endpoints |
 | SubscribeUSBIPServerStatus | Empty | stream USBIPServerStatusUpdate with configured dynamic USB/IP servers and their shared devices |
 | SubscribeOpenConnectStatus | Empty | stream OpenConnectStatusUpdate for configured OpenConnect endpoints |
 | SubscribeOpenVPNStatus | Empty | stream OpenVPNStatusUpdate for configured OpenVPN client endpoints |
@@ -82,6 +83,8 @@ The v1.14.0 log stream carries only level and text. Its optional rendered contex
 Settings shows Clash Mode when the native service reports a mode manager. The core supplies selectable names. SingDeck confirms changes only from the live subscription, which also reports changes made by other clients. On a `with_clash_api` core, configure `experimental.clash_api` and omit `external_controller` to use native mode control without opening a Clash REST listener.
 
 The USB/IP status view opens from Settings and shares the fifth streaming slot while open. The pinned core only lists configured dynamic USB/IP servers. An empty list means the core reported no dynamic servers. A named server can report zero shared devices. The build stub returns NotFound, which the dashboard presents as unavailable. The dashboard keeps only bounded and redacted service labels and the reported device counts. [Pinned status implementation](https://github.com/SagerNet/sing-box/blob/v1.14.0/daemon/started_service_usbip.go) · [Build stub](https://github.com/SagerNet/sing-box/blob/v1.14.0/daemon/started_service_usbip_stub.go)
+
+The Tailscale endpoint status view uses that same detail slot and waits for current Status, a started service and compatible-core validation before opening or resuming the subscription. A route or instance change cancels the scope. The dashboard keeps only redacted endpoint tags and an allowlisted backend state, up to 64 endpoints. It drops control URLs, raw state text, tailnet names, peers, account details and private addresses before publishing the workspace snapshot. An empty report means the core reported no endpoints. A denied detail subscription remains scoped unless primary `GetVersion` also rejects the credential. [Pinned protobuf](https://github.com/SagerNet/sing-box/blob/v1.14.0/daemon/started_service.proto)
 
 The native VPN endpoint status view shares the detail stream slot and opens the selected protocol when the core service is ready. A protocol or route change cancels the previous subscription. During recovery the view waits for current service status. An authentication rejection on a VPN subscription stays scoped to the view unless a primary `GetVersion` also rejects the credential.
 
