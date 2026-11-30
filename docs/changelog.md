@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- View the current workspace and sample up to two explicitly selected saved inactive instances from Instances. The inactive readings stay in the current visit.
+
 ## 0.10.0
 
 - Find retained logs for a current connection's source endpoint from Connection Inspector.
