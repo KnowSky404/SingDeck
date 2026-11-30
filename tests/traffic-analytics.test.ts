@@ -90,6 +90,27 @@ it("exports only the selected redacted grouping, exact counters and coverage met
   }
 });
 
+it("checks protected labels at each display normalization boundary before export", () => {
+  const privateLabel = " private fixture label";
+  const styledLabel = " \x1b[1mprivate fixture label\x1b[0m";
+  const traffic = new ConnectionTrafficModel((value) => value.replaceAll(privateLabel, "[redacted]"));
+  traffic.consume(create(ConnectionEventsSchema, {
+    reset: true,
+    events: [{ id: "fixture", connection: { id: "fixture", outbound: styledLabel } }],
+  }), 1);
+  traffic.consume(create(ConnectionEventsSchema, {
+    events: [{ id: "fixture", type: ConnectionEventType.CONNECTION_EVENT_UPDATE, uplinkDelta: 10n }],
+  }), 2);
+
+  const summary = summarizeTraffic(traffic.snapshot(), "outbound", 1, 2);
+  expect(summary.ranked).toMatchObject([{ label: "[redacted]", uplink: 10n }]);
+  for (const format of ["csv", "json"] as const) {
+    const output = trafficReport(summary, format);
+    expect(output).toContain("[redacted]");
+    expect(output).not.toContain(privateLabel.trim());
+  }
+});
+
 it("keeps matched-rule groups distinct while masking private match conditions in downloads", () => {
   const rules = ["source_ip_cidr=192.0.2.0/24", "process_path=/private/account/app"];
   const observation: ConnectionTrafficObservation = {

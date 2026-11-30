@@ -8,6 +8,11 @@ import { CONNECTION_LIMIT } from "./state";
 
 const HISTORY_MS = 5 * 60 * 1000;
 const FIELD_LIMIT = 256;
+const labelTransforms = [
+  stripAnsi,
+  (value: string) => value.replace(/[\p{Cc}\p{Cf}]/gu, ""),
+  (value: string) => value.trim(),
+];
 
 export interface TrafficAttribution {
   readonly domain: string | null;
@@ -176,14 +181,18 @@ export class ConnectionTrafficModel {
     }
     const field = (value: string): string | null => {
       if (!value || value.length > FIELD_LIMIT) return null;
-      const redacted = this.redact(value);
-      const plain = stripAnsi(redacted).replace(/[\p{Cc}\p{Cf}]/gu, "").trim();
-      const safe = plain === redacted ? plain : this.redact(plain);
+      let safe = this.redact(value);
+      // Check each projection while significant whitespace is still present.
+      for (const transform of labelTransforms) {
+        const projected = transform(safe);
+        if (projected !== safe) safe = this.redact(projected);
+      }
       return safe && safe.length <= FIELD_LIMIT ? safe : null;
     };
     const process = connection.processInfo;
-    const processName = field(process?.processPath ?? "")?.split(/[\\/]/u).at(-1) ||
-      field(process?.packageNames[0] ?? "") || (process && process.processId > 0 ? `PID ${process.processId}` : null);
+    const processPath = field(process?.processPath ?? "");
+    const processName = field(processPath?.split(/[\\/]/u).at(-1) ?? "") ||
+      field(process?.packageNames[0] ?? "") || (process && process.processId > 0 ? field(`PID ${process.processId}`) : null);
     const domain = field(connection.domain);
     this.active.set(id, {
       uplink: counter(connection.uplinkTotal),
