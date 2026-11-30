@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- View the current Tailscale device, grouped peers and reported exit selection in Settings.
+
 ## 0.11.1
 
 - Place Customize Overview, the Outbounds view switch, and the Diagnostics tool switch beside their page titles.
