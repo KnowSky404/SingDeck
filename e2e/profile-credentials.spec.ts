@@ -664,3 +664,151 @@ test("migrates and forward-recovers a credential from the published v0.9.0 app",
   await expectVersionAdmission(page, "alpha");
   expect(new Set((await fixtureRequests(page)).map(({ instance }) => instance))).toEqual(new Set(["alpha"]));
 });
+
+function savedRecordReferences(page: Page) {
+  return page.evaluate((name) => new Promise<{ profileId: string; id: string; available: boolean }[]>((resolve, reject) => {
+    const open = indexedDB.open(name, 2);
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const database = open.result;
+      const transaction = database.transaction("profile-credentials", "readonly");
+      const request = transaction.objectStore("profile-credentials").get("contents");
+      transaction.oncomplete = () => {
+        database.close();
+        resolve(request.result.records.map(({ profileId, id }: { profileId: string; id: string }) => ({
+          profileId,
+          id,
+          available: localStorage.getItem(`singdeck.profile-credentials.revoked.${id}`) === "0",
+        })));
+      };
+      transaction.onabort = () => {
+        database.close();
+        reject(transaction.error);
+      };
+    };
+  }), databaseName);
+}
+
+test("stays in Demo without daemon requests when another tab enables the vault", async ({ page, context, baseURL }) => {
+  await seedInstances(page, baseURL!);
+  await page.getByRole("button", { name: "Explore demo", exact: true }).click();
+  const mockMode = page.getByText("Mock mode", { exact: true });
+  await expect(mockMode).toBeVisible();
+  await manageInstances(page);
+  const legacyEnable = page.getByRole("button", { name: enableTitle, exact: true });
+  await expect(legacyEnable).toBeVisible();
+
+  const peer = await context.newPage();
+  const viewport = page.viewportSize();
+  if (viewport) await peer.setViewportSize(viewport);
+  await peer.goto("/#/instances");
+  const enable = await openEnableDialog(peer);
+  await confirmEnable(enable);
+  await expect(enable).toBeHidden();
+  await expect.poll(() => databaseVersion(peer)).toBe(2);
+
+  await expect(legacyEnable).toBeHidden();
+  await expect.soft(mockMode).toBeVisible();
+  expect(await fixtureRequests(page)).toEqual([]);
+});
+
+test("keeps v2 persistence untouched during manual use without Web Locks", async ({ page, context, baseURL }) => {
+  await seedInstances(page, baseURL!);
+  await manageInstances(page);
+  const enable = await openEnableDialog(page);
+  await confirmEnable(enable);
+  await expect(enable).toBeHidden();
+  await selectInstance(page, "alpha");
+  await enterToken(page, "alpha");
+  await expect.poll(() => savedRecordReferences(page)).toEqual([
+    { profileId: "alpha", id: expect.any(String), available: true },
+  ]);
+  const readRoster = () => page.evaluate(() => localStorage.getItem("singdeck.profiles.v2"));
+  const savedRoster = await readRoster();
+  expect(savedRoster).not.toBeNull();
+  const savedRecords = await savedRecordReferences(page);
+
+  const lockless = await context.newPage();
+  const viewport = page.viewportSize();
+  if (viewport) await lockless.setViewportSize(viewport);
+  await installFixture(lockless);
+  await lockless.addInitScript(() => {
+    Object.defineProperty(navigator, "locks", { configurable: true, value: undefined });
+  });
+  await lockless.goto("/");
+  const connect = lockless.getByRole("button", { name: "Connect", exact: true });
+  const endpoint = lockless.getByLabel("API endpoint", { exact: true });
+  const token = lockless.getByLabel("Bearer token", { exact: true });
+  const remember = lockless.getByRole("switch", { name: "Remember this device" });
+  const manualEndpoint = `${baseURL}${fixturePrefix}beta`;
+  await expect(remember).toBeHidden();
+  await endpoint.fill(manualEndpoint);
+  await token.fill(credentials.beta);
+  await connect.click();
+  await expect.poll(async () => (await token.inputValue()).length).toBe(0);
+  await expect(connect).toBeEnabled();
+  expect(await fixtureRequests(lockless)).toEqual([]);
+
+  await endpoint.fill(manualEndpoint);
+  await token.fill(credentials.beta);
+  await connect.click();
+  await expect(connected(lockless)).toBeVisible();
+  await expectVersionAdmission(lockless, "beta");
+  expect.soft(await readRoster()).toBe(savedRoster);
+  expect.soft(await savedRecordReferences(page)).toEqual(savedRecords);
+
+  await manageInstances(lockless);
+  const add = lockless.getByRole("button", { name: "Add instance", exact: true });
+  if (await add.isEnabled()) {
+    await add.click();
+    const editor = lockless.getByRole("dialog", { name: "Add instance", exact: true });
+    await editor.getByLabel("Instance name", { exact: true }).fill("Lockless write");
+    await editor.getByLabel("API endpoint", { exact: true }).fill(`${baseURL}${fixturePrefix}beta-other`);
+    await editor.getByRole("button", { name: "Save instance", exact: true }).click();
+    await expect.soft(editor.getByRole("alert")).toBeVisible();
+  }
+  expect(await readRoster()).toBe(savedRoster);
+  expect(await savedRecordReferences(page)).toEqual(savedRecords);
+});
+
+test("preserves a replacement credential when a stale row forgets its prior record", async ({ page, context, baseURL }) => {
+  await seedInstances(page, baseURL!);
+  await manageInstances(page);
+  const enable = await openEnableDialog(page);
+  await confirmEnable(enable);
+  await expect(enable).toBeHidden();
+  await selectInstance(page, "alpha");
+  await enterToken(page, "alpha");
+  await expect.poll(() => savedRecordReferences(page)).toEqual([
+    { profileId: "alpha", id: expect.any(String), available: true },
+  ]);
+  const [previous] = await savedRecordReferences(page);
+
+  const stale = await context.newPage();
+  const viewport = page.viewportSize();
+  if (viewport) await stale.setViewportSize(viewport);
+  await installFixture(stale);
+  await stale.addInitScript(() => {
+    window.addEventListener("storage", (event) => event.stopImmediatePropagation());
+  });
+  await stale.goto("/");
+  await expect(connected(stale)).toBeVisible();
+  await manageInstances(stale);
+  await openInstanceActions(stale, "alpha");
+  await expect(forgetOneAction(stale)).toBeVisible();
+
+  await manageInstances(page);
+  await selectInstance(page, "beta");
+  await manageInstances(page);
+  await selectInstance(page, "alpha");
+  await page.evaluate(() => document.dispatchEvent(new Event("credential-fixture-allow-manual-rollback")));
+  await enterToken(page, "alpha", rollbackCredential);
+  await expect.poll(async () => (await savedRecordReferences(page))[0]?.id).not.toBe(previous.id);
+  const replacement = await savedRecordReferences(page);
+  expect(replacement).toEqual([{ profileId: "alpha", id: expect.any(String), available: true }]);
+
+  await expect(forgetOneAction(stale)).toBeVisible();
+  await forgetOneAction(stale).click();
+  await page.evaluate((name) => navigator.locks.request(name, () => {}), databaseName);
+  expect(await savedRecordReferences(page)).toEqual(replacement);
+});
