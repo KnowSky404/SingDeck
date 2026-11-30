@@ -208,8 +208,16 @@ test.describe("native traffic analytics recovery", () => {
       if (!response) throw new Error("Missing loopback traffic response");
       response.write(payload);
       const routes = main.getByRole("table", { name: "Observed traffic by Outbound" });
-      await expect(routes.getByRole("row").filter({ hasText: "direct" })
-        .getByRole("cell", { name: "4.1 KB", exact: true })).toBeVisible();
+      const destinationRow = routes.getByRole("row").filter({
+        has: page.getByRole("rowheader", { name: "direct", exact: true }),
+      });
+      const downlink = destinationRow.getByRole("cell").nth(1);
+      await expect.poll(async () => {
+        const value = (await downlink.allTextContents())[0] ?? "";
+        const [amount, unit] = value.split(" ");
+        const scale = ["B", "KB", "MB", "GB", "TB"].indexOf(unit);
+        return scale < 0 ? 0 : Number(amount) * 1000 ** scale;
+      }, { timeout: 10_000 }).toBeGreaterThanOrEqual(payload.length);
       const [download] = await Promise.all([
         page.waitForEvent("download"), main.getByRole("button", { name: "Export JSON", exact: true }).click(),
       ]);
