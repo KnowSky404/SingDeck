@@ -111,6 +111,27 @@ it("checks protected labels at each display normalization boundary before export
   }
 });
 
+it("keeps native labels with meaningful outer spaces in separate groups", () => {
+  const labels = ["Office", " Office "];
+  const traffic = new ConnectionTrafficModel((value) => value);
+  traffic.consume(create(ConnectionEventsSchema, {
+    reset: true,
+    events: labels.map((outbound, index) => ({ id: `fixture-${index}`, connection: { outbound } })),
+  }), 1);
+  traffic.consume(create(ConnectionEventsSchema, {
+    events: labels.map((_, index) => ({
+      id: `fixture-${index}`, type: ConnectionEventType.CONNECTION_EVENT_UPDATE, downlinkDelta: BigInt(index + 1),
+    })),
+  }), 2);
+
+  const summary = summarizeTraffic(traffic.snapshot(), "outbound", 1, 2);
+  expect(summary.ranked.map(({ label }) => label)).toEqual([labels[1], labels[0]]);
+  expect(JSON.parse(trafficReport(summary, "json")).groups).toMatchObject([
+    { label: labels[1], downloadBytes: "2" }, { label: labels[0], downloadBytes: "1" },
+  ]);
+  expect(trafficReport(summary, "csv")).toContain('true," Office ",0,2');
+});
+
 it("keeps matched-rule groups distinct while masking private match conditions in downloads", () => {
   const rules = ["source_ip_cidr=192.0.2.0/24", "process_path=/private/account/app"];
   const observation: ConnectionTrafficObservation = {
