@@ -7,7 +7,13 @@ import {
   type Profile,
   type ProfileStorageMode,
 } from "./profiles";
-import { canRememberConnection, withProfileStorageLock } from "./remembered-connection";
+import {
+  canRememberConnection,
+  finishQueuedConnectionRevocationUnderLock,
+  markConnectionRevoked,
+  revokeRememberedConnectionUnderLock,
+  withProfileStorageLock,
+} from "./remembered-connection";
 
 export interface VaultReference {
   id: string;
@@ -237,6 +243,13 @@ export function markVaultCredentialRevoked(id: string) {
   }
 }
 
+export function markOwnedLegacyCredentialRevoked(id: string) {
+  // A peer can move the owned ID between stores before its tab observes the cutover.
+  const legacyMarked = markConnectionRevoked(id);
+  const migratedMarked = markVaultCredentialRevoked(id);
+  return legacyMarked && migratedMarked;
+}
+
 function removeMarker(id: string) {
   try {
     localStorage.removeItem(revocationKey(id));
@@ -423,6 +436,7 @@ async function accessVault<T>(
   scope: AbortSignal,
   action: (contents: VaultContents) => T,
 ) {
+  if (mode === "readwrite" && !canRememberConnection()) throw storageFailure();
   const database = await openDatabase(scope);
   if (!database) throw storageFailure();
   try {
@@ -442,6 +456,31 @@ async function accessVault<T>(
   } finally {
     database.close();
   }
+}
+
+export function revokeOwnedLegacyCredential(profile: Profile, id: string, queued = false): Promise<ProfileStorageMode> {
+  if (!canRememberConnection()) return Promise.reject(storageFailure());
+  const revoke = async (signal: AbortSignal) => {
+    const mode = await readCredentialStorageMode(signal);
+    signal.throwIfAborted();
+    if (mode === "legacy") {
+      if (queued) await finishQueuedConnectionRevocationUnderLock(id, signal);
+      else revokeRememberedConnectionUnderLock(id);
+    } else {
+      await accessVault("readwrite", signal, (contents) => {
+        const migrated = contents.records.find((record) => record.migrated && record.id === id &&
+          record.profileId === profile.id && record.endpoint === profile.endpoint &&
+          (profile.endpointRevision === undefined || record.endpointRevision === profile.endpointRevision));
+        if (!migrated) return;
+        contents.records = contents.records.filter((record) => record !== migrated);
+        if (contents.selectedId === id) contents.selectedId = undefined;
+      });
+    }
+    return mode;
+  };
+  return queued
+    ? navigator.locks.request(databaseName, () => revoke(AbortSignal.timeout(3000)))
+    : withVaultLock(revoke);
 }
 
 export async function reserveVaultCredentialUnderLock(id: string, profile: Profile, signal: AbortSignal) {

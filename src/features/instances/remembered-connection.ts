@@ -332,10 +332,12 @@ function revokeConnection(id?: string) {
 }
 
 export function revokeRememberedConnection(id: string, pendingId?: string) {
-  return withConnectionLock(() => {
-    revokeConnection(id);
-    if (pendingId && pendingId !== id) revokeConnection(pendingId);
-  });
+  return withConnectionLock(() => revokeRememberedConnectionUnderLock(id, pendingId));
+}
+
+export function revokeRememberedConnectionUnderLock(id: string, pendingId?: string) {
+  revokeConnection(id);
+  if (pendingId && pendingId !== id) revokeConnection(pendingId);
 }
 
 export function revokeCurrentRememberedConnection() {
@@ -424,29 +426,25 @@ export function revokeConfirmedRestore(id: string, pendingId?: string) {
   });
 }
 
-export function queueConnectionRevocation(id: string) {
-  return navigator.locks.request(marker, async () => {
-    try {
-      revokeConnection(id);
-    } catch {
-      await withStorageDeadline(undefined, (signal) =>
-        accessStorage(
-          "readwrite",
-          (store) => {
-            const request = store.get(slot);
-            request.onsuccess = () => {
-              if (request.result?.id === id) store.delete(slot);
-            };
-            return request;
-          },
-          { signal },
-        ),
-      );
-      if (localStorage.getItem(marker)?.slice(1) === id)
-        localStorage.removeItem(marker);
-      localStorage.removeItem(revokedPrefix + id);
-    }
-  });
+export async function finishQueuedConnectionRevocationUnderLock(id: string, signal: AbortSignal) {
+  try {
+    revokeConnection(id);
+  } catch {
+    await accessStorage(
+      "readwrite",
+      (store) => {
+        const request = store.get(slot);
+        request.onsuccess = () => {
+          if (request.result?.id === id) store.delete(slot);
+        };
+        return request;
+      },
+      { signal },
+    );
+    if (localStorage.getItem(marker)?.slice(1) === id)
+      localStorage.removeItem(marker);
+    localStorage.removeItem(revokedPrefix + id);
+  }
 }
 
 export function hasUnfinishedRevocation() {

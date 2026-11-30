@@ -39,7 +39,7 @@ export interface Workspace extends DisplayPreferences {
   hasSavedCredentials: boolean;
   prepareEnableProfileCredentials: () => () => Promise<void>;
   useSavedCredential: (binding: Profile) => void;
-  forgetProfileCredential: (id: string) => Promise<void>;
+  forgetProfileCredential: (binding: Profile) => Promise<void>;
   token: string;
   restoring: boolean;
   disconnecting: boolean;
