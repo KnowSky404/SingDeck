@@ -40,6 +40,22 @@ function simulateVisualViewport(
   }, dimensions);
 }
 
+function interruptFirstStatus(page: Page, statusURL: string) {
+  return page.addInitScript((statusURL) => {
+    const fetchNative = window.fetch.bind(window);
+    const outage = new AbortController();
+    let initialStatus = true;
+    window.addEventListener("fixture-status-gap", () => outage.abort(), { once: true });
+    window.fetch = (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url !== statusURL || !initialStatus) return fetchNative(input, init);
+      initialStatus = false;
+      const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+      return fetchNative(input, { ...init, signal: signal ? AbortSignal.any([outage.signal, signal]) : outage.signal });
+    };
+  }, statusURL);
+}
+
 const test = base.extend<{
   core: { secret: string; httpPort: number; stunServer: string };
   mobileCore: boolean;
@@ -131,19 +147,7 @@ test.describe("native traffic analytics recovery", () => {
     if (isMobile) await page.setViewportSize({ width: 320, height: 740 });
     const origin = "http://127.0.0.1:19190";
     const rpc = `${origin}/daemon.StartedService`;
-    await page.addInitScript((statusURL) => {
-      const fetchNative = window.fetch.bind(window);
-      const outage = new AbortController();
-      let initialStatus = true;
-      window.addEventListener("fixture-status-gap", () => outage.abort(), { once: true });
-      window.fetch = (input, init) => {
-        const url = input instanceof Request ? input.url : String(input);
-        if (url !== statusURL || !initialStatus) return fetchNative(input, init);
-        initialStatus = false;
-        const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
-        return fetchNative(input, { ...init, signal: signal ? AbortSignal.any([outage.signal, signal]) : outage.signal });
-      };
-    }, `${rpc}/SubscribeStatus`);
+    await interruptFirstStatus(page, `${rpc}/SubscribeStatus`);
     let connectionScopes = 0;
     let releaseReset!: () => void;
     const resetGate = new Promise<void>((resolve) => { releaseReset = resolve; });
@@ -232,6 +236,59 @@ test.describe("native traffic analytics recovery", () => {
       traffic.destroy();
       target.closeAllConnections();
       await new Promise<void>((closed) => target.close(() => closed()));
+    }
+  });
+});
+
+test.describe("native detail recovery", () => {
+  test.use({ mobileCore: true });
+
+  test("opens the selected detail only after compatible metadata and live Status resume", async ({ page, isMobile, core: { secret } }) => {
+    if (isMobile) await page.setViewportSize({ width: 320, height: 740 });
+    const origin = "http://127.0.0.1:19190";
+    const rpc = `${origin}/daemon.StartedService`;
+    await interruptFirstStatus(page, `${rpc}/SubscribeStatus`);
+    await page.goto(`${origin}/dashboard/#/connections`);
+    await page.getByRole("switch", { name: "Remember this device" }).click();
+    await page.getByLabel("Bearer token", { exact: true }).fill(secret);
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await expect(page.getByRole("status").filter({ hasText: /^Connected$/ })).toBeVisible();
+
+    let releaseMetadata!: () => void;
+    let releaseStatus!: () => void;
+    const metadataGate = new Promise<void>((resolve) => { releaseMetadata = resolve; });
+    const statusGate = new Promise<void>((resolve) => { releaseStatus = resolve; });
+    const observed: string[] = [];
+    page.on("request", (request) => {
+      const url = request.url();
+      if ([`${rpc}/GetVersion`, `${rpc}/SubscribeStatus`, `${rpc}/SubscribeNotifications`].includes(url))
+        observed.push(url.slice(rpc.length + 1));
+    });
+    await page.route(`${rpc}/GetVersion`, async (route) => {
+      await metadataGate;
+      await route.continue();
+    });
+    await page.route(`${rpc}/SubscribeStatus`, async (route) => {
+      await statusGate;
+      await route.continue();
+    });
+
+    try {
+      await page.evaluate(() => window.dispatchEvent(new Event("fixture-status-gap")));
+      await expect(page.getByText("Reconnecting · data may be stale", { exact: true })).toBeVisible();
+      await page.getByRole("link", { name: /^Notifications/ }).click();
+      await expect(page.getByRole("heading", { name: "Notifications", exact: true })).toBeVisible();
+      await expect.poll(() => observed).toEqual(["GetVersion"]);
+
+      releaseMetadata();
+      await expect.poll(() => observed).toEqual(["GetVersion", "SubscribeStatus"]);
+      await expect(page.getByText("Reconnecting · data may be stale", { exact: true })).toBeVisible();
+      releaseStatus();
+      await expect.poll(() => observed).toEqual(["GetVersion", "SubscribeStatus", "SubscribeNotifications"]);
+      await expect(page.getByRole("status").filter({ hasText: /^Connected$/ })).toBeVisible();
+    } finally {
+      releaseMetadata();
+      releaseStatus();
     }
   });
 });

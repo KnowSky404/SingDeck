@@ -99,6 +99,8 @@ The native VPN endpoint status view shares the detail stream slot and opens the 
 
 The view displays up to 100 endpoint tags, each redacted and limited to 160 characters. It recognizes the native values `connecting`, `auth-pending`, `connected` and `error`. Other values display as unknown. SingDeck discards raw errors, state text, authentication challenges and tunnel metadata before publishing the workspace snapshot. An empty update reports no matching endpoints. The protocol build stubs reject configuration of those endpoint types, so an empty update cannot establish build support. [Pinned status subscriptions](https://github.com/SagerNet/sing-box/blob/v1.14.0/daemon/started_service.go#L1785-L1935)
 
+After a native Status interruption, a new request in the shared detail slot waits for compatible `GetVersion` metadata and a Status frame from the current recovery. Lifecycle changes can invalidate that readiness before dispatch. The shared slot applies the existing lifecycle rules to healthy subscriptions. Connections still require a fresh reset before current-record exports or close operations become available. A route or instance change cancels the previous detail scope and its wait. Demo timing stays independent of native recovery.
+
 ## Native diagnostic semantics
 
 - Both diagnostic RPCs use the core's configured outbound when the tag is empty. A missing selected outbound can yield `NotFound` before a test runs. Both report execution failures inside an `isFinal` message, even when the RPC trailers are OK. SingDeck requires a final done message with an empty error and a clean stream end. It treats cancellation and interruption as incomplete.

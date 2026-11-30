@@ -205,15 +205,18 @@ export class InstanceSession {
   private serviceReadsScope?: AbortController;
   private topologyGeneration = 0;
   private detailScope?: AbortController;
+  private resumeDeferredDetail?: () => void;
+  private nativeStatusRecovery?: { ready?: { generation: number; signal: AbortSignal } };
   private detailChannel: DetailChannel = "connections";
   private clashModeProbe?: AbortSignal;
   private clashModeChange?: AbortController;
   private retainClosedOnResume = false;
   private needsConnectionBaseline = false;
   private streamsStarted = false;
-  private revalidation?: { controller: AbortController; promise: Promise<void> };
+  private revalidation?: { controller: AbortController; signal: AbortSignal; promise: Promise<void> };
   private readonly versionReads = new Map<AbortSignal, (() => void) | undefined>();
   private revalidationGeneration = 0;
+  private validatedGeneration?: number;
   private serviceRecoveryGeneration?: number;
   private bootScope?: AbortController;
   private checkingBoot = false;
@@ -372,6 +375,7 @@ export class InstanceSession {
     this.notificationHistory = [];
     this.topologyGeneration++;
     this.streamsStarted = false;
+    this.nativeStatusRecovery = undefined;
     this.retainClosedOnResume = false;
     this.needsConnectionBaseline = false;
     this.connectionTraffic = this.createConnectionTraffic();
@@ -516,6 +520,17 @@ export class InstanceSession {
         this.update({ loaded: { ...this.pending.loaded, connections: false } }, true);
     }
     void this.stream(channel, AbortSignal.any([parent, service, scope.signal]));
+  }
+  private waitForDetailStatus(signal: AbortSignal) {
+    return new Promise<void>((resolve) => {
+      const resume = () => {
+        signal.removeEventListener("abort", resume);
+        if (this.resumeDeferredDetail === resume) this.resumeDeferredDetail = undefined;
+        resolve();
+      };
+      this.resumeDeferredDetail = resume;
+      signal.addEventListener("abort", resume, { once: true });
+    });
   }
   redactText(value: string) {
     return redactSecret(value, this.secret);
@@ -723,7 +738,9 @@ export class InstanceSession {
       (expectedGeneration === undefined || expectedGeneration === this.revalidationGeneration)
     ) {
       const generation = this.revalidationGeneration;
-      const current = this.revalidation ?? this.startRevalidation(parent);
+      const current = this.revalidation?.signal.aborted === false
+        ? this.revalidation
+        : this.startRevalidation(parent);
       try {
         await current.promise;
       } catch (error) {
@@ -733,7 +750,7 @@ export class InstanceSession {
       }
       if (
         generation === this.revalidationGeneration &&
-        !current.controller.signal.aborted &&
+        !current.signal.aborted &&
         (!this.revalidation || this.revalidation === current)
       ) return { generation };
     }
@@ -741,11 +758,15 @@ export class InstanceSession {
   }
   private startRevalidation(parent: AbortSignal) {
     this.cancelBootRead();
+    const generation = this.revalidationGeneration;
+    this.validatedGeneration = undefined;
+    if (this.nativeStatusRecovery) this.nativeStatusRecovery.ready = undefined;
     const controller = new AbortController();
     const signal = AbortSignal.any([parent, controller.signal]);
     const promise = this.readMetadata(signal)
       .then((metadata) => {
         if (signal.aborted) return;
+        this.validatedGeneration = generation;
         const changed = this.versionChanged(metadata.version);
         this.update({
           ...metadata,
@@ -762,7 +783,7 @@ export class InstanceSession {
       .finally(() => {
         if (this.revalidation?.controller === controller) this.revalidation = undefined;
       });
-    this.revalidation = { controller, promise };
+    this.revalidation = { controller, signal, promise };
     return this.revalidation;
   }
   private async recoverServiceReads(signal: AbortSignal) {
@@ -1008,6 +1029,18 @@ export class InstanceSession {
   private async stream(channel: Channel, parentSignal: AbortSignal) {
     let attempt = 0;
     while (!parentSignal.aborted) {
+      if (requiresEndpointReadiness(channel) && !this.canReadEndpointStatus()) return;
+      if (channel === this.detailChannel && this.profile.mode === "native") {
+        if (this.pending.phase === "error" && this.pending.streamErrors.status) return;
+        const recovery = this.nativeStatusRecovery;
+        // A lifecycle change or aborted Status attempt can invalidate an earlier wakeup.
+        if (recovery && (recovery.ready?.generation !== this.revalidationGeneration || recovery.ready.signal.aborted)) {
+          // Keep the selected scope and retry state while native status revalidates.
+          await this.waitForDetailStatus(parentSignal);
+          continue;
+        }
+        this.nativeStatusRecovery = undefined;
+      }
       const scope = new AbortController();
       const stop = () => scope.abort();
       parentSignal.addEventListener("abort", stop, { once: true });
@@ -1054,11 +1087,13 @@ export class InstanceSession {
           }
           refreshWatchdog();
           let first = true;
+          let fallbackGeneration: number | undefined;
           for await (const status of this.client.subscribeStatus(
             request,
             options,
           )) {
             if (parentSignal.aborted) return;
+            scope.signal.throwIfAborted();
             refreshWatchdog();
             const resumed = first && Boolean(this.pending.streamErrors.status);
             const previous = this.pending.status;
@@ -1097,6 +1132,22 @@ export class InstanceSession {
             });
             if (first) this.resumeServiceReads(parentSignal);
             first = false;
+            if (this.nativeStatusRecovery) {
+              const generation = this.revalidationGeneration;
+              if (this.validatedGeneration === generation) {
+                this.nativeStatusRecovery.ready = { generation, signal: scope.signal };
+                this.resumeDeferredDetail?.();
+              } else if (this.serviceRecoveryGeneration === undefined && fallbackGeneration !== generation) {
+                // IDLE retires metadata. Keep reading frames and leave later generations to their owner.
+                fallbackGeneration = generation;
+                void this.revalidateMetadata(scope.signal, generation).then((validation) => {
+                  if (!scope.signal.aborted && generation === this.revalidationGeneration && "error" in validation) {
+                    const { error } = validation;
+                    scope.abort(error instanceof CompatibilityError ? error : ConnectError.from(error));
+                  }
+                });
+              }
+            }
           }
         } else if (channel === "service") {
           for await (const service of this.client.subscribeServiceStatus(
@@ -1179,7 +1230,6 @@ export class InstanceSession {
             });
           }
         } else if (channel === "tailscale") {
-          if (!this.canReadEndpointStatus()) return;
           for await (const { endpoints } of this.client.subscribeTailscaleStatus({}, options)) {
             if (parentSignal.aborted || !this.canReadEndpointStatus()) return;
             received();
@@ -1193,7 +1243,6 @@ export class InstanceSession {
             this.applyTaildropInbox(inbox);
           }
         } else if (isVpnProtocol(channel)) {
-          if (!this.canReadEndpointStatus()) return;
           const updates = channel === "openconnect"
             ? this.client.subscribeOpenConnectStatus({}, options)
             : this.client.subscribeOpenVPNStatus({}, options);
@@ -1279,10 +1328,10 @@ export class InstanceSession {
         throw new ConnectError("Stream ended", Code.Unavailable);
       } catch (caught) {
         if (parentSignal.aborted) return;
-        const error =
-          scope.signal.reason instanceof ConnectError
-            ? scope.signal.reason
-            : caught;
+        const reason = scope.signal.reason;
+        const error = reason instanceof ConnectError || reason instanceof CompatibilityError
+          ? reason
+          : caught;
         const message =
           error instanceof CompatibilityError
             ? error.message
@@ -1310,6 +1359,8 @@ export class InstanceSession {
           this.profile.preferences.autoReconnect &&
           canRetry(error) &&
           !(error instanceof CompatibilityError);
+        if (channel === "status" && this.profile.mode === "native")
+          this.nativeStatusRecovery = retry ? {} : undefined;
         if (channel === "status" && !retry) {
           this.cancelRevalidation();
           this.cancelWarningRead();
@@ -1336,6 +1387,7 @@ export class InstanceSession {
           },
           true,
         );
+        if (channel === "status" && !retry) this.resumeDeferredDetail?.();
         if (code === Code.Unauthenticated) this.confirmCredentialRejection();
         if (!retry) return;
       } finally {
