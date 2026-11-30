@@ -63,9 +63,13 @@ Group `urlTestTime` is Unix **seconds**, with 0 meaning no history. Failed tests
 
 Clear local logs empties the panel buffer. The separate confirmed core action calls `ClearLogs` and the panel applies the subscribed reset frame. The core RPC only clears in-memory history, and new log messages continue to arrive.
 
+The browser checks bounded log entries against the effective credential after ANSI parsing and visible whitespace handling. Overview and Logs share the projected entries. Search and plaintext copy use the checked text, which retains source labels for exact matching.
+
 Outbound group expansion remains a browser view preference. In the v1.14.0 implementation, `SetGroupExpand` stores a flag by group tag if the core has a cache file and otherwise returns success without storing it. `SubscribeGroups` reads that flag when it builds a snapshot. An absent cache entry and an explicitly collapsed group look the same on the wire. The setter does not emit a group update itself. [Core setter](https://github.com/SagerNet/sing-box/blob/v1.14.0/daemon/started_service.go#L773-L787) · [Group snapshot](https://github.com/SagerNet/sing-box/blob/v1.14.0/daemon/started_service.go#L586-L609)
 
 Connection `chainList` runs from the resolved outbound back through its selecting groups. Connection Inspector reverses the reported list for display. The native `outbound` and `outboundType` identify the resolved outbound, while `fromOutbound` comes from the original connection metadata. The chain describes selection. It omits transport detours. The rule contains the matched predicate when supplied. Connection creation and close times are Unix milliseconds. Process information and other absent fields are shown as unavailable. [Pinned tracker](https://github.com/SagerNet/sing-box/blob/v1.14.0/common/trafficcontrol/tracker.go#L67-L104) · [Connection encoding](https://github.com/SagerNet/sing-box/blob/v1.14.0/daemon/started_service.go#L1043-L1080)
+
+The connection table, inspector, action labels and text search use the same checked native text projection. Outbound options use bounded per-session identifiers. A changed or reserved label gets a visible ordinal so the operator can distinguish equivalent projected names. Exact outbound filters and close RPCs stay associated with the original native identity.
 
 The inspector displays per-connection UPDATE byte deltas and keeps cumulative totals separate. The first update may cover part of a polling interval, and a frame carries no elapsed duration. A reset snapshot supplies cumulative counters. An all-zero UPDATE can be an idle marker or a counter reset, so zero-only fields do not establish an interval measurement.
 
