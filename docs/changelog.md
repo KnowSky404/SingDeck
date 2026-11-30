@@ -4,6 +4,8 @@
 
 - Find retained logs for a current connection's source endpoint from Connection Inspector.
 - Require fresh in-app opt-in after the dashboard observes desktop notification permission revocation.
+- Use redacted text across connection display and search, and check native log text after display transformations.
+- Keep distinct Traffic Analytics labels and focus the updated result after applying a window.
 
 ## 0.9.0
 
