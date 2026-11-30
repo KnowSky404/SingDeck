@@ -409,9 +409,15 @@ export class InstanceSession {
     if (current.status === next.status && current.code === next.code) return;
     this.update({ capabilities: { ...this.pending.capabilities, [name]: next } });
   }
+  private nativeStatusInterrupted() {
+    const recovery = this.nativeStatusRecovery;
+    return this.nativeStatusAttempt?.aborted === true ||
+      (recovery !== undefined && recovery.readyGeneration !== this.revalidationGeneration);
+  }
   private canRunServiceAction() {
     return (
       this.pending.phase === "connected" &&
+      !this.nativeStatusInterrupted() &&
       this.pending.service?.status === ServiceStatus_Type.STARTED &&
       !this.pending.streamErrors.service &&
       !this.revalidation && this.serviceRecoveryGeneration === undefined && !this.checkingBoot
@@ -1035,12 +1041,8 @@ export class InstanceSession {
       if (requiresEndpointReadiness(channel) && !this.canReadEndpointStatus()) return;
       if (channel === this.detailChannel && native) {
         if (this.pending.phase === "error" && this.pending.streamErrors.status) return;
-        const recovery = this.nativeStatusRecovery;
         // The watchdog can abort Status before its iterator reports the interruption.
-        if (
-          this.nativeStatusAttempt?.aborted ||
-          (recovery && recovery.readyGeneration !== this.revalidationGeneration)
-        ) {
+        if (this.nativeStatusInterrupted()) {
           // Keep the selected scope and retry state while native status revalidates.
           await this.waitForDetailStatus(parentSignal);
           continue;
@@ -1053,11 +1055,11 @@ export class InstanceSession {
       let watchdog: ReturnType<typeof setTimeout> | undefined;
       const refreshWatchdog = () => {
         clearTimeout(watchdog);
-        watchdog = setTimeout(
-          () =>
-            scope.abort(new ConnectError("Status idle", Code.DeadlineExceeded)),
-          this.profile.preferences.intervalMs * 4 + 5000,
-        );
+        watchdog = setTimeout(() => {
+          scope.abort(new ConnectError("Status idle", Code.DeadlineExceeded));
+          // Invalidate service actions even if the canceled transport still holds the reader open.
+          if (this.nativeStatusAttempt === scope.signal) this.update({}, true);
+        }, this.profile.preferences.intervalMs * 4 + 5000);
       };
       try {
         const options = { signal: scope.signal };
@@ -1144,6 +1146,8 @@ export class InstanceSession {
               if (this.validatedGeneration === generation) {
                 this.nativeStatusRecovery.readyGeneration = generation;
                 this.resumeDeferredDetail?.();
+                if (requiresEndpointReadiness(this.detailChannel) && this.detailScope?.signal.aborted !== false)
+                  this.startDetailStream();
               } else if (this.serviceRecoveryGeneration === undefined && fallbackGeneration !== generation) {
                 // IDLE retires metadata. Keep reading frames and leave later generations to their owner.
                 fallbackGeneration = generation;
@@ -1467,13 +1471,14 @@ export class InstanceSession {
     const detail = this.detailScope?.signal;
     const service = this.serviceReadsScope?.signal;
     const parent = this.signal;
+    const status = this.nativeStatusAttempt;
     if (
       this.detailChannel !== "taildrop" || !detail || detail.aborted || !service || service.aborted ||
-      !parent || parent.aborted || !this.canReadEndpointStatus() ||
+      !parent || parent.aborted || !status || !this.canReadEndpointStatus() ||
       !this.taildropTag || !this.pending.taildropInbox || this.pending.streamErrors.taildrop
     ) return;
     const file = [...this.taildropReferences.values()].find((row) => row.id === id);
-    if (file) return { file, tag: this.taildropTag, signal: AbortSignal.any([detail, service, parent]) };
+    if (file) return { file, tag: this.taildropTag, signal: AbortSignal.any([detail, service, parent, status]) };
   }
 
   downloadTaildrop = async (id: number) => {
@@ -1491,7 +1496,7 @@ export class InstanceSession {
         this.client.downloadTaildropFile({ endpointTag: tag, name: file.name }, { signal }),
         file.size, signal,
       );
-      if (transfer !== this.taildropTransfer || !this.taildropTarget(id)) return;
+      if (signal.aborted || transfer !== this.taildropTransfer || !this.taildropTarget(id)) return;
       transfer.blob = blob;
       this.update({ taildropAction: "ready" }, true);
     } catch (error) {

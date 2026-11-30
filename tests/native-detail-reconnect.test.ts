@@ -1,14 +1,18 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { expect, it, vi } from "vitest";
-import { delay } from "@/api/errors";
+import { CloseAllUnavailable, delay } from "@/api/errors";
 import { InstanceSession } from "@/api/session";
 import { defaultProfile, mockProfile } from "@/features/instances/profiles";
 import { createMockClient } from "@/mocks/client";
 import {
+  ConnectionEventsSchema,
+  ConnectionSchema,
+  DownloadTaildropFileChunkSchema,
   ServiceStatusSchema,
   ServiceStatus_Type,
   StatusSchema,
+  TaildropInboxSchema,
   USBIPServerStatusUpdateSchema,
   VersionSchema,
 } from "@/proto/daemon/started_service_pb";
@@ -382,6 +386,132 @@ it.each([
     expect(subscribeOutbounds).toHaveBeenCalledTimes(autoReconnect ? 1 : 0);
   } finally {
     session.disconnect();
+    fixture.release();
+    vi.useRealTimers();
+  }
+});
+
+it.each(["delete", "download", "ready", "downloading"])("revokes the open Taildrop inbox at watchdog abort (%s)", async (action) => {
+  vi.useFakeTimers();
+  const fixture = statusFixture();
+  const { client, subscribeStatus } = fixture;
+  const finishDownload = deferred();
+  const remove = vi.fn(client.deleteTaildropFile);
+  const subscribeTaildropInbox = vi.fn<typeof client.subscribeTaildropInbox>(async function* (_, options) {
+    yield create(TaildropInboxSchema, {
+      endpointTag: "fixture", files: [{ name: "sample.txt", size: 1n, modifiedAt: 1n }],
+    });
+    await delay(60_000, options!.signal!);
+  });
+  const download = vi.fn<typeof client.downloadTaildropFile>(async function* () {
+    yield create(DownloadTaildropFileChunkSchema, { size: 1n });
+    if (action === "downloading") await finishDownload.promise;
+    yield create(DownloadTaildropFileChunkSchema, { data: Uint8Array.of(1) });
+  });
+  const session = new InstanceSession({
+    ...client, subscribeStatus, subscribeTaildropInbox, deleteTaildropFile: remove, downloadTaildropFile: download,
+  }, defaultProfile);
+  try {
+    fixture.initial.release();
+    session.connect();
+    await vi.advanceTimersByTimeAsync(500);
+    session.setDetailChannel("taildrop");
+    await vi.advanceTimersByTimeAsync(150);
+    const oldId = session.getSnapshot().taildropInbox!.files[0].id;
+    let pendingDownload: Promise<void> | undefined;
+    if (action === "ready" || action === "downloading") {
+      pendingDownload = session.downloadTaildrop(oldId);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(session.getSnapshot().taildropAction).toBe(action);
+    }
+
+    await vi.advanceTimersByTimeAsync(defaultProfile.preferences.intervalMs * 4 + 5_000);
+    expect(subscribeStatus.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(session.getSnapshot().phase).toBe("connected");
+    if (action === "delete") {
+      void session.deleteTaildrop(oldId);
+      expect(remove).not.toHaveBeenCalled();
+    } else if (action === "download") {
+      await session.downloadTaildrop(oldId);
+      expect(download).not.toHaveBeenCalled();
+    } else if (action === "downloading") {
+      expect(download.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    }
+    expect(session.takeTaildropDownload()).toBeUndefined();
+    expect(subscribeTaildropInbox.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(session.getSnapshot().taildropInbox).toBeUndefined();
+    expect(session.getSnapshot().taildropAction).toBeUndefined();
+
+    finishDownload.release();
+    await pendingDownload;
+    expect(session.takeTaildropDownload()).toBeUndefined();
+    fixture.lost.release();
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(subscribeTaildropInbox).toHaveBeenCalledTimes(1);
+    fixture.resumed.release();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(subscribeTaildropInbox).toHaveBeenCalledTimes(2);
+    const freshId = session.getSnapshot().taildropInbox!.files[0].id;
+    expect(freshId).not.toBe(oldId);
+    await session.downloadTaildrop(freshId);
+    expect(session.takeTaildropDownload()).toMatchObject({ filename: "sample.txt.download", blob: { size: 1 } });
+  } finally {
+    session.disconnect();
+    finishDownload.release();
+    fixture.release();
+    vi.useRealTimers();
+  }
+});
+
+it("disables current connection export and close at watchdog abort until a fresh reset", async () => {
+  vi.useFakeTimers();
+  const fixture = statusFixture();
+  const { client, subscribeStatus } = fixture;
+  const nextReset = deferred();
+  const closeConnection = vi.fn(client.closeConnection);
+  const closeAllConnections = vi.fn(client.closeAllConnections);
+  let connectionAttempts = 0;
+  const id = "fixture-connection";
+  const session = new InstanceSession({
+    ...client, subscribeStatus, closeConnection, closeAllConnections,
+    async *subscribeConnections(_, options) {
+      if (++connectionAttempts > 1) await nextReset.promise;
+      yield create(ConnectionEventsSchema, {
+        reset: true, events: [{ id, connection: create(ConnectionSchema, { id }) }],
+      });
+      await delay(60_000, options!.signal!);
+    },
+  }, defaultProfile);
+  try {
+    fixture.initial.release();
+    session.connect();
+    await vi.advanceTimersByTimeAsync(500);
+    const old = session.getSnapshot();
+    expect(session.isCurrentConnectionList(old)).toBe(true);
+    expect(old.serviceActionsReady).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(defaultProfile.preferences.intervalMs * 4 + 5_000);
+    expect(subscribeStatus.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(session.getSnapshot()).toMatchObject({ phase: "connected", serviceActionsReady: false });
+    expect(session.isCurrentConnectionList(old)).toBe(false);
+    await expect(session.closeConnection(id)).rejects.toMatchObject({ code: Code.Unavailable });
+    await expect(session.closeAllConnections()).rejects.toBeInstanceOf(CloseAllUnavailable);
+    await expect(session.closeConnectionBatch({ ...old, ids: [id] })).resolves.toMatchObject({ unsent: 1 });
+    expect(closeConnection).not.toHaveBeenCalled();
+    expect(closeAllConnections).not.toHaveBeenCalled();
+
+    fixture.lost.release();
+    await vi.advanceTimersByTimeAsync(1_100);
+    fixture.resumed.release();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(session.isCurrentConnectionList(session.getSnapshot())).toBe(false);
+    nextReset.release();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(session.isCurrentConnectionList(session.getSnapshot())).toBe(true);
+    expect(session.isCurrentConnectionList(old)).toBe(false);
+  } finally {
+    session.disconnect();
+    nextReset.release();
     fixture.release();
     vi.useRealTimers();
   }
