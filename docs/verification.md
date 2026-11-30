@@ -149,7 +149,15 @@ Downloading the 4,194,357-byte file returned a size frame and 258 data frames. T
 
 A separate loopback-only fixture on official sing-box 1.14.0/API 4 seeded two completed synthetic files while the endpoint had no peers. A `DeleteTaildropFile` call with an incorrect Bearer returned `Unauthenticated` and left both files unchanged. The authenticated call named one file and succeeded. The original inbox subscription then reported one file instead of two. The target was absent on disk and a download returned `NotFound` without data. The remaining file's metadata, bytes and SHA-256 matched its pre-delete state. The API stayed responsive and the disposable fixture cleaned up its files and listener.
 
-This check covers deletion of a completed file at the core API. Live peer receipt, sender metadata, send progress, inbox read state and cancellation of a pending transfer require separate evidence.
+This check covers deletion of a completed file at the core API. The live peer receipt and inbox read-state evidence below uses an authenticated test tailnet.
+
+### Live Taildrop read state
+
+Official Headscale 0.29.8, Tailscale 1.102.1 and sing-box 1.14.0/API 4 ran in a disposable private container network. The two userspace peers registered through locally trusted TLS and used private DERP. The network had no public route, published ports or TUN device. Browser certificate validation remained enabled. The test retained private relay evidence for this topology.
+
+At `88ac062`, the production build passed on desktop and 320 px Chromium. A real file sent by the peer raised the unread count from zero to one. Opening the confirmation sent zero mutation requests. Confirming sent one `MarkTaildropInboxRead` to the configured test endpoint. After acknowledgement and the subscribed zero, the dashboard displayed success. The file remained in the inbox, and browser and native downloads matched the original SHA-256. The production manifest digest was `29074ea6cd919760a868b35dc48ffd59cde099987d56c5d15acefd6fb0750c92`.
+
+The synthetic browser cases verify stale confirmations, retaining the observed count through the unary acknowledgement, and canceling the in-flight request on a rapid route exit and return. The action is endpoint-wide across dashboards. API 4 reports the resulting count and does not provide a conditional mark operation. [Browser regression](../e2e/tailscale-status.spec.ts) · [Session tests](../tests/tailscale-status.test.ts)
 
 ### Completed-files workspace
 
