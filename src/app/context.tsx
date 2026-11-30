@@ -22,8 +22,8 @@ export interface Workspace extends DisplayPreferences {
   setDefaultWorkspacePage: (page: DefaultWorkspacePage) => void;
   t: Translate;
   selectProfile: (id: string) => void;
-  saveInstance: (details: ProfileDetails, id?: string) => Promise<string>;
-  removeInstance: (id: string) => Promise<void>;
+  saveInstance: (details: ProfileDetails, expected?: Profile) => Promise<string>;
+  removeInstance: (expected: Profile) => Promise<void>;
   setInstanceFavorite: (id: string, favorite: boolean) => Promise<void>;
   moveInstance: (id: string, direction: -1 | 1) => Promise<void>;
   setDefaultInstance: (id: string) => Promise<void>;
@@ -33,6 +33,13 @@ export interface Workspace extends DisplayPreferences {
   connect: () => void;
   disconnect: () => void;
   forgetSavedConnection: () => void;
+  forgetAllSavedCredentials: () => void;
+  credentialMode: "legacy" | "per-profile" | "unavailable";
+  savedCredentialProfiles: readonly string[];
+  hasSavedCredentials: boolean;
+  prepareEnableProfileCredentials: () => () => Promise<void>;
+  useSavedCredential: (binding: Profile) => void;
+  forgetProfileCredential: (id: string) => Promise<void>;
   token: string;
   restoring: boolean;
   disconnecting: boolean;

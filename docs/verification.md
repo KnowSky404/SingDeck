@@ -107,6 +107,14 @@ A local comparison used production builds on loopback with Chromium 159.0.8154.6
 
 ## Phase 3 — Single-active instance roster
 
+### Per-instance credential migration
+
+The migration regression aborts the IndexedDB upgrade transaction after it starts. The legacy slot remains usable before a new explicit attempt commits. The compatibility test serves a checksum-verified v0.9.0 release on the same browser origin. It saves a legacy credential, confirms the newest build can adopt it, then exercises manual connection in the older app and restores the original credential on return to the current build. The isolated roster preserves the newer endpoint binding across the old app's roster rewrite. Configure `SINGDECK_LEGACY_DIST` with the extracted v0.9.0 release archive to repeat this check. [Browser regressions](../e2e/profile-credentials.spec.ts) · [v0.9.0 release](https://github.com/KnowSky404/SingDeck/releases/tag/v0.9.0)
+
+The two-profile test distinguishes the single startup selection from an explicit saved connection. It exercises authentication rejection for one profile and preserves the other profile, then verifies individual Forget and site-wide Forget. Additional cases withhold the storage notification to test the native dispatch lock for an old connection form. The roster editor checks its original endpoint binding before saving. When the browser denies both persistence APIs, the workspace allows a manually entered endpoint in memory. [Credential boundaries](architecture.md#profile-and-credential-boundaries)
+
+### Single-active roster regression
+
 The synthetic Chromium suite uses one origin and two browser tabs to verify that Forget targets the selection current when the lock is acquired. A delayed Remember operation cannot commit after the instance endpoint changes away and back. A stale Connect or Test connection refreshes the saved address and clears the private draft before an RPC starts. Retry on a restored workspace also rechecks the current saved binding. When an endpoint cannot be written to browser storage, unrelated persisted edits leave the temporary connection and its current stream in place. Changing the active binding ends that session. These tests use an emulated 320px mobile viewport and a desktop viewport. [Roster browser tests](../e2e/instances.spec.ts) · [Profile and storage tests](../tests/profiles.test.ts)
 
 The official sing-box 1.14.0 loopback browser suite exercises the built-in dashboard and the existing single remembered connection slot. Switching to a second roster entry without opting in preserves the independently scoped remembered connection. The slot remains usable on a fresh visit. A denied roster edit preserves the saved binding, and a successful endpoint edit prevents the previous record from restoring. [Native browser tests](../e2e/native.spec.ts)

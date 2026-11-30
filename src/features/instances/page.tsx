@@ -36,12 +36,15 @@ const statusLabels = {
 };
 
 type Editor = { kind: "edit"; profile?: Profile } | { kind: "remove"; profile: Profile };
+type CredentialAction = { kind: "enable"; run: () => Promise<void> } | { kind: "forget-all" };
 
 export default function InstancesPage() {
   const workspace = useWorkspace();
   const { profiles, profile, snapshot, defaultInstanceId, restoring, remembering, t } = workspace;
   const [layout, setLayout] = useState("list");
   const [editor, setEditor] = useState<Editor>();
+  const [credentialAction, setCredentialAction] = useState<CredentialAction>();
+  const [credentialError, setCredentialError] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const addButton = useRef<HTMLButtonElement>(null);
@@ -72,7 +75,7 @@ export default function InstancesPage() {
         endpoint: String(data.get("endpoint") ?? ""),
         group: String(data.get("group") ?? ""),
         tags: String(data.get("tags") ?? "").split(","),
-      }, editor.profile?.id);
+      }, editor.profile);
       setEditor(undefined);
     } catch (error) {
       setError(error instanceof Error ? error.message : "Could not save the instance.");
@@ -86,7 +89,7 @@ export default function InstancesPage() {
     setBusy(true);
     setError("");
     try {
-      await workspace.removeInstance(editor.profile.id);
+      await workspace.removeInstance(editor.profile);
       setEditor(undefined);
     } catch (error) {
       setError(error instanceof Error ? error.message : "Could not remove the instance.");
@@ -104,11 +107,38 @@ export default function InstancesPage() {
     }
   }
 
+  async function confirmCredentialAction() {
+    if (!credentialAction || busy) return;
+    setBusy(true);
+    setCredentialError("");
+    try {
+      if (credentialAction.kind === "enable") await credentialAction.run();
+      else workspace.forgetAllSavedCredentials();
+      setCredentialAction(undefined);
+    } catch (error) {
+      if (error instanceof Error) setCredentialError(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <section className="space-y-5" aria-labelledby="instances-heading">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 ref={heading} id="instances-heading" tabIndex={-1} className="text-xl font-semibold">{t("Instances")}</h1>
         <div className="flex flex-wrap items-center gap-2">
+          {workspace.credentialMode === "legacy" && (
+            <Button variant="outline" size="sm" disabled={locked} onClick={() => {
+              setCredentialError("");
+              setCredentialAction({ kind: "enable", run: workspace.prepareEnableProfileCredentials() });
+            }}>{t("Enable per-instance credentials")}</Button>
+          )}
+          {workspace.hasSavedCredentials && (
+            <Button variant="outline" size="sm" disabled={locked} onClick={() => {
+              setCredentialError("");
+              setCredentialAction({ kind: "forget-all" });
+            }}>{t("Forget all saved credentials")}</Button>
+          )}
           <ToggleGroup type="single" value={layout} onValueChange={(value) => value && setLayout(value)} aria-label={t("Instance layout")} variant="outline" size="sm">
             <ToggleGroupItem value="list" aria-label={t("Instance list view")}><List aria-hidden="true" /></ToggleGroupItem>
             <ToggleGroupItem value="cards" aria-label={t("Instance card view")}><LayoutGrid aria-hidden="true" /></ToggleGroupItem>
@@ -120,6 +150,9 @@ export default function InstancesPage() {
       </div>
       {profiles.length >= PROFILE_LIMIT && <p className="text-sm text-muted-foreground">{t("Instance limit reached ({count}).", { count: PROFILE_LIMIT })}</p>}
       {error && !editor && <Notice title="Instance update failed">{error}</Notice>}
+      {workspace.credentialMode === "per-profile" && workspace.storageError && (
+        <Notice title={t("Settings not persisted")}>{t(workspace.storageError)}</Notice>
+      )}
       <ul className={cn("grid gap-3", layout === "cards" && "sm:grid-cols-2")}>
         {profiles.map((item, index) => {
           const active = item.id === profile.id;
@@ -179,6 +212,9 @@ export default function InstancesPage() {
                         </DropdownMenuItem>
                         <DropdownMenuItem disabled={index === 0} onSelect={() => void change(() => workspace.moveInstance(item.id, -1))}>{t("Move earlier")}</DropdownMenuItem>
                         <DropdownMenuItem disabled={index === profiles.length - 1} onSelect={() => void change(() => workspace.moveInstance(item.id, 1))}>{t("Move later")}</DropdownMenuItem>
+                        {workspace.savedCredentialProfiles.includes(item.id) && (
+                          <DropdownMenuItem onSelect={() => void change(() => workspace.forgetProfileCredential(item.id))}>{t("Forget saved credential")}</DropdownMenuItem>
+                        )}
                         <DropdownMenuSeparator />
                         <DropdownMenuItem variant="destructive" onSelect={() => {
                           open({ kind: "remove", profile: item }, document.getElementById(`manage-instance-${item.id}`));
@@ -192,6 +228,28 @@ export default function InstancesPage() {
           );
         })}
       </ul>
+      <Dialog open={credentialAction !== undefined} onOpenChange={(open) => {
+        if (!open && !busy) setCredentialAction(undefined);
+      }}>
+        <DialogContent closeLabel={t("Close")} className="max-h-[calc(100dvh-2rem)] overflow-y-auto" onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          heading.current?.focus();
+        }}>
+          <DialogHeader>
+            <DialogTitle>{t(credentialAction?.kind === "enable" ? "Enable per-instance credentials" : "Forget all saved credentials")}</DialogTitle>
+            <DialogDescription>{t(credentialAction?.kind === "enable"
+              ? "Move the existing saved credential if there is one. This closes the workspace. Older dashboard versions will need manual connection."
+              : "Remove every saved credential for this site. Enter a Bearer token to connect again.")}</DialogDescription>
+          </DialogHeader>
+          {credentialError && <p role="alert" className="text-destructive">{t(credentialError)}</p>}
+          <DialogFooter>
+            <Button variant="outline" disabled={busy} onClick={() => setCredentialAction(undefined)}>{t("Cancel")}</Button>
+            <Button variant={credentialAction?.kind === "enable" ? "default" : "destructive"} disabled={busy} onClick={() => void confirmCredentialAction()}>
+              {t(credentialAction?.kind === "enable" ? "Enable and migrate" : "Forget all saved credentials")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <Dialog open={editor !== undefined} onOpenChange={(open) => {
         if (!open && !busy) {
           setError("");

@@ -339,11 +339,13 @@ export function revokeRememberedConnection(id: string, pendingId?: string) {
 }
 
 export function revokeCurrentRememberedConnection() {
-  return withConnectionLock(() => {
-    const id = currentSelection()?.id;
-    revokeConnection(id);
-    return id;
-  });
+  return withConnectionLock(revokeCurrentRememberedConnectionUnderLock);
+}
+
+export function revokeCurrentRememberedConnectionUnderLock() {
+  const id = currentSelection()?.id;
+  revokeConnection(id);
+  return id;
 }
 
 export function withProfileStorageLock<T>(

@@ -13,6 +13,7 @@ A web dashboard for **sing-box 1.14.0+ / native Service API 4**. Connect directl
 - Live outbound inventory, native network quality and STUN tests, and configuration deprecations reported by the core.
 - Settings adds native Clash Mode and read-only status for configured USB/IP, OpenConnect and OpenVPN services. The workspace includes a Notification Center.
 - English/简体中文 and light/dark/system themes. On a trusted device, choose **Remember this device** to reconnect when you reopen SingDeck in the same browser.
+- Manage saved endpoints from **Instances**. On a trusted device, enable per-instance credentials to remember specific instances. SingDeck opens one workspace at a time.
 
 ## Run locally
 

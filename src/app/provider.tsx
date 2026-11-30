@@ -16,6 +16,8 @@ import {
   readStoredProfiles,
   saveProfiles,
   defaultProfile,
+  ensureProfileEndpointRevision,
+  hasPerProfileRoster,
   mockProfile,
   PROFILE_LIMIT,
   sameProfileBinding,
@@ -23,8 +25,10 @@ import {
   withProfileEndpoint,
   type Profile,
   type ProfileDetails,
+  type ProfileStorageMode,
 } from "@/features/instances/profiles";
 import {
+  canRememberConnection,
   claimRememberedConnection,
   discardUncommittedConnection,
   finishForgettingConnection,
@@ -35,13 +39,30 @@ import {
   rememberConnection,
   restoreConnection,
   revokeConfirmedRestore,
-  revokeCurrentRememberedConnection,
+  revokeCurrentRememberedConnectionUnderLock,
   revokeProfileConnection,
   revokeRememberedConnection,
   startRememberedConnection,
   withProfileStorageLock,
   type RememberedSelection,
 } from "@/features/instances/remembered-connection";
+import {
+  credentialVaultChangeKey,
+  enableCredentialVault,
+  forgetAllVaultCredentialsIfEnabledUnderLock,
+  forgetVaultCredential,
+  forgetVaultProfileUnderLock,
+  markVaultCredentialRevoked,
+  queueVaultCredentialRevocation,
+  readCredentialStorageModeUnderLock,
+  readCredentialVault,
+  rememberVaultCredential,
+  reserveVaultCredentialUnderLock,
+  restoreVaultCredential,
+  startVaultCredential,
+  type VaultReference,
+  type VaultState,
+} from "@/features/instances/credential-vault";
 import { WorkspaceContext } from "./context";
 import { loadDefaultWorkspacePage, saveDefaultWorkspacePage, type DefaultWorkspacePage } from "./default-workspace-page";
 import {
@@ -77,11 +98,14 @@ const instanceCredentialError = "Could not update the saved connection. Check yo
 const memoryOnlySettings = "Browser storage is unavailable. Settings are kept only until this page closes.";
 const missingInstance = "This instance is no longer available.";
 const staleConnection = "The instance endpoint changed. Check the address and enter your Bearer token again.";
+const staleRoster = "Saved instance storage changed in another tab. Check the address and enter your Bearer token again.";
 const defaultInstanceKey = "singdeck.default-instance.v1";
 
-type ManualConnection = { binding: Profile; memoryOnly: boolean; authority: AbortSignal };
+type ManualConnection = { binding: Profile; storageMode: ProfileStorageMode; memoryOnly: boolean; authority: AbortSignal };
 type RememberedConnectionStart = { rememberedId: string };
 type TemporaryEndpoint = { binding: Profile; endpoint: string };
+type RestoreSelection = RememberedSelection & { vault?: VaultReference; automatic?: boolean };
+type CredentialStorage = VaultState | "legacy" | "unavailable";
 
 function readDefaultInstance() {
   try {
@@ -99,9 +123,9 @@ function newInstanceId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-function latestRoster() {
+function latestRoster(mode: ProfileStorageMode) {
   try {
-    const stored = readStoredProfiles();
+    const stored = readStoredProfiles(mode);
     return stored.length ? stored : [defaultProfile];
   } catch {
     throw new Error(instanceStorageError);
@@ -114,6 +138,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const defaultInstanceId = resolveDefaultInstance(profiles, defaultPreference);
   const [activeId, setActiveId] = useState(defaultInstanceId);
   const roster = useRef(profiles);
+  const profileStorageMode = useRef<ProfileStorageMode>("legacy");
+  const isolatedTemporaryRoster = useRef(false);
   const selected = useRef(activeId);
   const [temporaryEndpoint, setTemporaryEndpoint] = useState<TemporaryEndpoint>();
   const updateRoster = useCallback((next: Profile[]) => {
@@ -126,12 +152,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, []);
   const [tokens, setTokens] = useState<Record<string, string>>({});
   const [shouldConnect, setShouldConnect] = useState<false | number | RememberedConnectionStart | ManualConnection>(false);
-  const [restoringSelection, setRestoringSelection] = useState(
-    getRememberedSelection,
-  );
+  const [credentialStorage, setCredentialStorage] = useState<CredentialStorage | undefined>(() => canRememberConnection() ? undefined : "legacy");
+  const vault = typeof credentialStorage === "object" ? credentialStorage : undefined;
+  const [displayedStorageMode, setDisplayedStorageMode] = useState<ProfileStorageMode>("legacy");
+  const [restoringSelection, setRestoringSelection] = useState<RestoreSelection | null>(null);
   const restoringId = restoringSelection?.id;
   const [restoredSelection, setRestoredSelection] =
-    useState<RememberedSelection>();
+    useState<RestoreSelection>();
   const restoredId = restoredSelection?.id;
   const [disconnecting, setDisconnecting] = useState(false);
   const [remembering, setRemembering] = useState(false);
@@ -140,11 +167,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     null,
   );
   const connectionClaim = useRef<AbortController>(null);
+  const restoreOnBoot = useRef(true);
+  const credentialRead = useRef(0);
   const savedConnection = useRef<{
     id: string;
     profile: Profile;
     claimedHere?: boolean;
     restored?: boolean;
+    inVault?: boolean;
+    automatic?: boolean;
     pending?: {
       claim: Promise<boolean>;
       controller: AbortController;
@@ -153,11 +184,65 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }>(null);
   const [storageError, setStorageError] = useState<string>();
   const [connectionFormRevision, setConnectionFormRevision] = useState(0);
-  const refreshStaleConnection = useCallback((next: Profile[], id: string) => {
+  const refreshCredentialStorage = useCallback((signal?: AbortSignal) => {
+    const read = ++credentialRead.current;
+    return readCredentialVault(signal).then((current) => {
+      if (signal?.aborted || read !== credentialRead.current) return;
+      if (current && profileStorageMode.current === "legacy") {
+        profileStorageMode.current = "per-profile";
+        setDisplayedStorageMode("per-profile");
+        const latest = loadProfiles("per-profile");
+        updateRoster(latest);
+        setConnectionFormRevision((current) => current + 1);
+        if (!latest.some(({ id }) => id === selected.current)) selectInstance(resolveDefaultInstance(latest, readDefaultInstance()));
+      }
+      setCredentialStorage(current ?? "legacy");
+      if (!restoreOnBoot.current) return;
+      restoreOnBoot.current = false;
+      if (current) {
+        if (current.selected) setRestoringSelection({ id: current.selected.id, confirmed: true, vault: current.selected, automatic: true });
+      } else {
+        setRestoringSelection(getRememberedSelection());
+      }
+    }).catch(() => {
+      if (!signal?.aborted && read === credentialRead.current) {
+        if (restoreOnBoot.current) {
+          try {
+            hasPerProfileRoster();
+          } catch {
+            isolatedTemporaryRoster.current = true;
+            updateRoster([defaultProfile]);
+            selectInstance(defaultProfile.id);
+          }
+        }
+        setCredentialStorage("unavailable");
+        restoreOnBoot.current = false;
+        setStorageError(storageUnknown);
+      }
+    });
+  }, [selectInstance, updateRoster]);
+  useEffect(() => {
+    if (!canRememberConnection()) return;
+    const scope = new AbortController();
+    void refreshCredentialStorage(scope.signal);
+    function onStorage(event: StorageEvent) {
+      if (event.key === credentialVaultChangeKey || event.key === null)
+        void refreshCredentialStorage(scope.signal);
+    }
+    addEventListener("storage", onStorage);
+    return () => {
+      scope.abort();
+      removeEventListener("storage", onStorage);
+    };
+  }, [refreshCredentialStorage]);
+  const refreshStaleConnection = useCallback((next: Profile[], id: string, error = staleConnection) => {
     connectionClaim.current?.abort();
     const saved = savedConnection.current;
     saved?.pending?.controller.abort();
-    if (saved?.claimedHere) void discardUncommittedConnection(saved.id).catch(() => undefined);
+    if (saved?.claimedHere) {
+      const discard = saved.inVault ? forgetVaultCredential(saved.profile.id, saved.id) : discardUncommittedConnection(saved.id);
+      void discard.catch(() => undefined);
+    }
     savedConnection.current = null;
     setPreparingConnection(false);
     setRemembering(false);
@@ -170,12 +255,41 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     updateRoster(next);
     selectInstance(next.some((entry) => entry.id === id) ? id : resolveDefaultInstance(next, preference));
     setConnectionFormRevision((current) => current + 1);
-    setStorageError(staleConnection);
+    setStorageError(error);
   }, [selectInstance, updateRoster]);
+  const admitRosterMode = useCallback(async (expected: ProfileStorageMode, id: string, signal: AbortSignal) => {
+    let actual: ProfileStorageMode;
+    try {
+      actual = await readCredentialStorageModeUnderLock(signal);
+      isolatedTemporaryRoster.current = false;
+    } catch (error) {
+      signal.throwIfAborted();
+      let hasVersionedRoster: boolean;
+      try {
+        hasVersionedRoster = hasPerProfileRoster();
+      } catch {
+        if (isolatedTemporaryRoster.current) return true;
+        isolatedTemporaryRoster.current = true;
+        setCredentialStorage("unavailable");
+        refreshStaleConnection([defaultProfile], defaultProfile.id, memoryOnlySettings);
+        return false;
+      }
+      // A v2 database can only commit after its separate roster has been written.
+      if (expected !== "legacy" || hasVersionedRoster) throw error;
+      actual = "legacy";
+    }
+    signal.throwIfAborted();
+    if (expected === actual && profileStorageMode.current === actual) return true;
+    profileStorageMode.current = actual;
+    setDisplayedStorageMode(actual);
+    refreshStaleConnection(loadProfiles(actual), id, staleRoster);
+    void refreshCredentialStorage();
+    return false;
+  }, [refreshCredentialStorage, refreshStaleConnection]);
   const admitBinding = useCallback((binding: Profile, memoryOnly: boolean) => {
     let latest: Profile[];
     try {
-      latest = latestRoster();
+      latest = latestRoster(profileStorageMode.current);
     } catch (error) {
       if (!memoryOnly) throw error;
       latest = roster.current;
@@ -284,8 +398,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if ("binding" in shouldConnect) {
       const scope = new AbortController();
       const authority = AbortSignal.any([scope.signal, shouldConnect.authority]);
-      const start = (signal: AbortSignal) => {
+      const start = async (signal: AbortSignal) => {
         signal.throwIfAborted();
+        if (!await admitRosterMode(shouldConnect.storageMode, shouldConnect.binding.id, signal)) return;
         if (!admitBinding(shouldConnect.binding, shouldConnect.memoryOnly)) return;
         session.connect();
         setPreparingConnection(false);
@@ -313,14 +428,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setPreparingConnection(false);
       setShouldConnect(false);
       setTokens({});
-      const latest = loadProfiles();
+      const latest = loadProfiles(profileStorageMode.current);
       updateRoster(latest);
       selectInstance(latest.find(({ id }) => id === saved.profile.id)?.id ?? resolveDefaultInstance(latest, readDefaultInstance()));
-      setRestoredSelection(getRememberedSelection() ?? undefined);
+      setRestoredSelection(saved.inVault ? undefined : getRememberedSelection() ?? undefined);
       setConnectionFormRevision((current) => current + 1);
       setStorageError(restoreError);
     };
-    void startRememberedConnection(
+    if (!sameProfileBinding(saved.profile, { id: profileId, endpoint, endpointRevision })) {
+      cancelRestore();
+      return session.disconnect;
+    }
+    const startSaved = saved.inVault ? startVaultCredential : startRememberedConnection;
+    void startSaved(
       saved.id,
       saved.profile,
       () => {
@@ -332,6 +452,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         }
       },
       scope.signal,
+      saved.automatic,
     ).then((started) => {
       if (!started) cancelRestore();
     }, cancelRestore);
@@ -339,51 +460,59 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       scope.abort();
       session.disconnect();
     };
-  }, [session, shouldConnect, updateRoster, selectInstance, admitBinding]);
+  }, [session, shouldConnect, updateRoster, selectInstance, admitBinding, admitRosterMode, profileId, endpoint, endpointRevision]);
   useEffect(() => {
+    if (credentialStorage !== "legacy") return;
     const revoked = hasUnfinishedRevocation();
     void finishForgettingConnection().catch(() => {
       if (revoked && hasUnfinishedRevocation())
         setStorageError((error) => error ?? forgetError);
     });
-  }, []);
+  }, [credentialStorage]);
   useEffect(() => {
     if (!restoringSelection) return;
     const scope = new AbortController();
     const attempt = { scope, committed: false };
     let starting = false;
     restoreAttempt.current = attempt;
-    void restoreConnection(profiles, restoringSelection, scope.signal, () => {
-      attempt.committed = true;
-    })
+    const vaultReference = restoringSelection.vault;
+    if (vaultReference) attempt.committed = true;
+    const restore = vaultReference
+      ? restoreVaultCredential(vaultReference, scope.signal)
+      : restoreConnection(roster.current, restoringSelection, scope.signal, () => { attempt.committed = true; });
+    void restore
       .then((saved) => {
         if (scope.signal.aborted) return;
         if (!saved) {
-          const selection = getRememberedSelection();
+          const selection = vaultReference ? null : getRememberedSelection();
           if (selection?.id === restoringSelection.id)
             setRestoredSelection(selection);
           return;
         }
         starting = true;
+        if (vaultReference) updateRoster(loadProfiles("per-profile"));
         savedConnection.current = {
           id: saved.id,
           profile: saved.profile,
           restored: true,
+          inVault: Boolean(vaultReference),
+          automatic: restoringSelection.automatic,
         };
-        setRestoredSelection({ id: saved.id, confirmed: true });
+        setRestoredSelection({ id: saved.id, confirmed: true, vault: vaultReference });
         selectInstance(saved.profile.id);
         setTokens({ [saved.profile.id]: saved.token });
         setShouldConnect({ rememberedId: saved.id });
       })
       .catch(() => {
         if (scope.signal.aborted) return;
-        const latest = loadProfiles();
+        const latest = loadProfiles(profileStorageMode.current);
         setRestoringSelection(null);
         updateRoster(latest);
         selectInstance(resolveDefaultInstance(latest, readDefaultInstance()));
         setRestoredSelection({
           id: restoringSelection.id,
           confirmed: restoringSelection.confirmed || attempt.committed,
+          vault: vaultReference,
         });
         setStorageError(restoreError);
       })
@@ -391,12 +520,27 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         if (!scope.signal.aborted && !starting) setRestoringSelection(null);
       });
     return () => scope.abort();
-  }, [profiles, restoringSelection, updateRoster, selectInstance]);
+  }, [restoringSelection, updateRoster, selectInstance]);
   useLayoutEffect(() => {
     const saved = savedConnection.current;
     if (!saved || !sameProfileBinding(saved.profile, profile)) return;
     if (snapshot.authenticationFailed) {
       saved.pending?.controller.abort();
+      if (saved.inVault) {
+        const marked = markVaultCredentialRevoked(saved.id);
+        void forgetVaultCredential(saved.profile.id, saved.id).then(() => {
+          if (savedConnection.current === saved) setStorageError(authRecovery);
+        }, async () => {
+          if (savedConnection.current === saved) setStorageError(marked ? forgetError : revokeError);
+          await queueVaultCredentialRevocation(saved.profile.id, saved.id).then(() => {
+            if (savedConnection.current === saved) setStorageError(authRecovery);
+          }).catch(() => undefined);
+        }).finally(() => {
+          setRestoredSelection((current) => current?.id === saved.id ? undefined : current);
+          void refreshCredentialStorage();
+        });
+        return;
+      }
       const revoked = markConnectionRevoked(saved.id);
       const recoveryNotice = () =>
         getRememberedSelection() ? authRecovery : authRememberError;
@@ -439,12 +583,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     void pending.claim
       .then((claimed) => {
         if (claimed)
-          return rememberConnection(saved.id, profile, token, signal);
+          return saved.inVault
+            ? rememberVaultCredential(saved.id, profile, token, signal)
+            : rememberConnection(saved.id, profile, token, signal);
       })
       .then((remembered) => {
         if (savedConnection.current !== saved || signal.aborted) return;
         if (remembered === false) setStorageError(rememberChanged);
-        if (remembered === true && !hasUnfinishedRevocation()) {
+        if (remembered === true && (saved.inVault || !hasUnfinishedRevocation())) {
           setStorageError((error) =>
             error === forgetError ? undefined : error,
           );
@@ -457,8 +603,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       .finally(() => {
         saved.pending = undefined;
         if (savedConnection.current === saved) setRemembering(false);
+        if (saved.inVault) void refreshCredentialStorage();
       });
-  }, [profile, snapshot.authenticationFailed, snapshot.phase, token]);
+  }, [profile, snapshot.authenticationFailed, snapshot.phase, token, refreshCredentialStorage]);
   useEffect(() => {
     const media = matchMedia("(prefers-color-scheme: dark)");
     const apply = () => {
@@ -488,15 +635,17 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     void withProfileStorageLock((signal) => {
       signal.throwIfAborted();
       if (selected.current !== profileId || activeSession.current !== session) return;
-      const saved = readStoredProfiles();
+      const storageMode = profileStorageMode.current;
+      const saved = readStoredProfiles(storageMode);
       if (saved.some((entry) => sameProfileBinding(entry, binding)))
-        saveProfiles(recordMetadata(saved));
+        saveProfiles(recordMetadata(saved), storageMode);
     }, scope.signal).catch(() => {
       /* The Settings save path reports storage failure; live connection remains usable. */
     });
     return () => scope.abort();
   }, [snapshot.phase, snapshot.version, mode, effectiveTemporaryEndpoint, profileId, endpoint, endpointRevision, session, updateRoster]);
   function stopPreparingConnection() {
+    restoreOnBoot.current = false;
     connectionClaim.current?.abort();
     connectionClaim.current = null;
     restoreAttempt.current?.scope.abort();
@@ -513,12 +662,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     stopPreparingConnection();
     const saved = savedConnection.current;
     saved?.pending?.controller.abort();
-    if (saved?.claimedHere)
+    if (saved?.claimedHere && saved.inVault && saved.pending) {
+      void forgetVaultCredential(saved.profile.id, saved.id).then(() => refreshCredentialStorage()).catch(() => undefined);
+    } else if (saved?.claimedHere && !saved.inVault) {
       void discardUncommittedConnection(saved.id).then((discarded) => {
         if (discarded) clearRevokedSelection(saved.id);
       }).catch(() => {
         // Leave the selection alone when IndexedDB cannot prove it was abandoned.
       });
+    }
     savedConnection.current = null;
     setRemembering(false);
     activeSession.current.disconnect();
@@ -534,9 +686,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     return instance;
   }
   function editRoster<T>(update: (previous: Profile[], signal: AbortSignal) => T | Promise<T>) {
-    return withProfileStorageLock((signal) => {
+    return withProfileStorageLock(async (signal) => {
       signal.throwIfAborted();
-      return update(latestRoster(), signal);
+      if (!await admitRosterMode(displayedStorageMode, selected.current, signal)) throw new Error(staleRoster);
+      return update(latestRoster(profileStorageMode.current), signal);
     }).catch((error: unknown) => {
       if (error instanceof DOMException) throw new Error(instanceStorageError);
       throw error;
@@ -550,7 +703,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         localStorage.setItem(defaultInstanceKey, effectiveDefault);
         preference = effectiveDefault;
       }
-      saveProfiles(next);
+      saveProfiles(next, profileStorageMode.current);
       return preference;
     } catch {
       throw new Error(instanceStorageError);
@@ -576,6 +729,17 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   ) {
     let preference: string | null = null;
     try {
+      if (profileStorageMode.current === "per-profile") {
+        preference = storeRoster(next, previous);
+        try {
+          await forgetVaultProfileUnderLock(profile.id, signal);
+        } catch (error) {
+          saveProfiles(previous, "per-profile");
+          throw error;
+        }
+        void refreshCredentialStorage();
+        return preference;
+      }
       const revokedId = await revokeProfileConnection(profile.id, {
         ownedId: ownedRememberedId(profile.id, profile.endpoint), endpoint: profile.endpoint, nextEndpoint,
       }, signal, () => {
@@ -590,8 +754,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       throw new Error(instanceCredentialError);
     }
   }
-  function saveInstance(details: ProfileDetails, id?: string) {
-    const expected = id === undefined ? undefined : requireInstance(id);
+  function saveInstance(details: ProfileDetails, expected?: Profile) {
+    const id = expected?.id;
     return editRoster(async (previous, signal) => {
       if (id === undefined && previous.length >= PROFILE_LIMIT)
         throw new Error("You can save up to 20 instances.");
@@ -606,8 +770,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       return instance.id;
     });
   }
-  function removeInstance(id: string) {
-    const expected = requireInstance(id);
+  function removeInstance(expected: Profile) {
+    const { id } = expected;
     return editRoster(async (previous, signal) => {
       const before = requireInstance(id, previous);
       if (!sameProfileBinding(expected, before)) throw new Error(missingInstance);
@@ -642,8 +806,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     });
   }
   async function probeProfile(binding: Profile, endpoint: string, token: string, signal: AbortSignal) {
-    const probe = await withProfileStorageLock((lockSignal) => {
+    const probe = await withProfileStorageLock(async (lockSignal) => {
       lockSignal.throwIfAborted();
+      if (!await admitRosterMode(displayedStorageMode, binding.id, lockSignal)) return;
       if (!admitBinding(binding, true)) return;
       // Keep only dispatch under the roster lock. The RPC owns its own cancellation scope.
       return { response: createNativeClient(endpoint, token).getVersion({}, { signal }) };
@@ -651,8 +816,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     return probe?.response;
   }
   function saveProfile(binding: Profile, requestedEndpoint: string, token: string, remember: boolean) {
-    const previousSelection = getRememberedSelection() ?? undefined;
+    const previousSelection = credentialStorage === "legacy" ? getRememberedSelection() ?? undefined : undefined;
     const previousId = previousSelection?.id;
+    const previousVaultId = vault?.records.find(({ profileId }) => profileId === binding.id)?.id;
     const ownedId = ownedRememberedId(binding.id);
     stopPreparingConnection();
     setRestoredSelection(previousSelection);
@@ -679,7 +845,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       signal.throwIfAborted();
       let previous: Profile[];
       try {
-        previous = latestRoster();
+        previous = latestRoster(profileStorageMode.current);
       } catch (error) {
         if (!storageWarning) throw error;
         previous = roster.current;
@@ -689,14 +855,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         refreshStaleConnection(previous, binding.id);
         return;
       }
-      const profile = withProfileEndpoint(latest, requestedEndpoint);
+      const requested = withProfileEndpoint(latest, requestedEndpoint);
+      const inVault = profileStorageMode.current === "per-profile";
+      const profile = inVault && remember && !storageWarning ? ensureProfileEndpointRevision(requested) : requested;
       const endpointChanged = profile.endpoint !== latest.endpoint;
       const next = previous.map((entry) => entry.id === profile.id ? profile : entry);
       if (!storageWarning) {
         if (endpointChanged) {
           setDefaultPreference(await storeBoundRoster(latest, next, previous, signal, profile.endpoint));
         } else {
-          if (!remember && previousId) {
+          if (!remember && previousVaultId) {
+            await forgetVaultProfileUnderLock(profile.id, signal, previousVaultId);
+            void refreshCredentialStorage();
+          } else if (!remember && previousId) {
             try {
               clearRevokedSelection(await revokeProfileConnection(profile.id, { expectedId: previousId, ownedId }, signal));
             } catch {
@@ -710,9 +881,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       signal.throwIfAborted();
       setStorageError(storageWarning);
       setTemporaryEndpoint(storageWarning && endpointChanged ? { binding: latest, endpoint: profile.endpoint } : undefined);
-      const id = !storageWarning && remember ? crypto.randomUUID() : undefined;
+      const id = !storageWarning && remember && (inVault || credentialStorage === "legacy") ? crypto.randomUUID() : undefined;
       if (id) {
-        const claim = claimRememberedConnection(id, controller.signal, profile).then((needsCleanup) => {
+        const claim = inVault
+          ? Promise.resolve(await reserveVaultCredentialUnderLock(id, profile, signal).catch(() => {
+            if (!controller.signal.aborted) setStorageError(rememberError);
+            return false;
+          }))
+          : claimRememberedConnection(id, controller.signal, profile).then((needsCleanup) => {
           if (!controller.signal.aborted)
             setRestoredSelection((current) => current?.id === previousId ? undefined : current);
           if (needsCleanup) finishCleanup();
@@ -726,16 +902,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           else setStorageError(rememberError);
           return false;
         });
-        savedConnection.current = { id, profile, claimedHere: true, pending: { claim, controller, started: false } };
+        savedConnection.current = { id, profile, claimedHere: true, inVault, pending: { claim, controller, started: false } };
         setRemembering(true);
       } else {
-        if (hasUnfinishedRevocation()) finishCleanup();
+        if (credentialStorage === "legacy" && hasUnfinishedRevocation()) finishCleanup();
       }
+      signal.throwIfAborted();
       updateRoster(storageWarning ? previous : next);
       setTokens({ [profile.id]: token });
       selectInstance(profile.id);
       setShouldConnect({
         binding: storageWarning ? latest : profile,
+        storageMode: displayedStorageMode,
         memoryOnly: Boolean(storageWarning),
         authority: controller.signal,
       });
@@ -747,7 +925,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setStorageError(error instanceof Error && error.message === instanceStorageError ? instanceStorageError : instanceCredentialError);
     }
     setPreparingConnection(true);
-    void withProfileStorageLock((signal) => prepareConnection(signal), controller.signal).catch((error: unknown) => {
+    void withProfileStorageLock(async (signal) => {
+      if (!await admitRosterMode(displayedStorageMode, binding.id, signal)) return;
+      await prepareConnection(signal, credentialStorage === "unavailable" ? storageUnknown : undefined);
+    }, controller.signal).catch((error: unknown) => {
       if (controller.signal.aborted) return;
       const message = error instanceof Error ? error.message : undefined;
       const warning = message === revokeError || message === instanceCredentialError ? message :
@@ -758,17 +939,75 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   function selectProfile(id: string) {
     if (id !== "demo") requireInstance(id);
     if (id === selected.current && !restoringId && activeSession.current.getSnapshot().phase !== "error") return;
-    const remembered = getRememberedSelection() ?? undefined;
+    const remembered = credentialStorage === "legacy" ? getRememberedSelection() ?? undefined : undefined;
     setRestoredSelection((current) => current ?? remembered);
     switchInstance(id);
   }
-  function forgetSavedConnection() {
+  function prepareEnableProfileCredentials() {
+    const expectedId = getRememberedSelection()?.id;
+    return async () => {
+      try {
+        const state = await enableCredentialVault(expectedId);
+        ++credentialRead.current;
+        profileStorageMode.current = "per-profile";
+        setDisplayedStorageMode("per-profile");
+        const latest = loadProfiles("per-profile");
+        const preference = readDefaultInstance();
+        switchInstance(latest.some(({ id }) => id === selected.current) ? selected.current : resolveDefaultInstance(latest, preference));
+        setStorageError(undefined);
+        setRestoredSelection(undefined);
+        setCredentialStorage(state);
+        setDefaultPreference(preference);
+        updateRoster(latest);
+      } catch {
+        void refreshCredentialStorage();
+        throw new Error("Could not enable per-instance credentials. Reopen this dialog and try again.");
+      }
+    };
+  }
+  const savedCredentialProfiles = (vault?.records ?? []).filter((entry) => profiles.some((item) =>
+    sameProfileBinding(item, { id: entry.profileId, endpoint: entry.endpoint, endpointRevision: entry.endpointRevision }),
+  )).map(({ profileId }) => profileId);
+  function useSavedCredential(binding: Profile) {
+    const entry = vault?.records.find(({ profileId, endpoint, endpointRevision }) =>
+      sameProfileBinding(binding, { id: profileId, endpoint, endpointRevision }),
+    );
+    if (!entry || binding.id !== selected.current || disconnecting) return;
+    switchInstance(binding.id);
+    setStorageError(undefined);
+    setConnectionFormRevision((current) => current + 1);
+    setRestoringSelection({ id: entry.id, confirmed: true, vault: entry });
+  }
+  async function forgetProfileCredential(profileId: string) {
+    const entry = vault?.records.find((record) => record.profileId === profileId);
+    if (!entry) return;
+    try {
+      await forgetVaultCredential(profileId);
+      if (savedConnection.current?.id === entry.id || restoringSelection?.id === entry.id) switchInstance(profileId);
+      setRestoredSelection((current) => current?.id === entry.id ? undefined : current);
+    } catch {
+      throw new Error(forgetError);
+    } finally {
+      void refreshCredentialStorage();
+    }
+  }
+  function forgetSavedConnection(requestedMode: ProfileStorageMode) {
     if (disconnecting) return;
     setDisconnecting(true);
-    switchInstance(resolveDefaultInstance(roster.current, readDefaultInstance()));
-    void revokeCurrentRememberedConnection().then(() => {
-      setRestoredSelection(getRememberedSelection() ?? undefined);
+    void withProfileStorageLock(async (signal) => {
+      if (!await admitRosterMode(requestedMode, selected.current, signal)) return;
+      if (requestedMode === "per-profile") {
+        if (await forgetAllVaultCredentialsIfEnabledUnderLock(signal)) return true;
+        return;
+      }
+      revokeCurrentRememberedConnectionUnderLock();
+      return false;
+    }).then((forgotVault) => {
+      if (forgotVault === undefined) return;
+      switchInstance(resolveDefaultInstance(roster.current, readDefaultInstance()));
+      setRestoredSelection(forgotVault ? undefined : getRememberedSelection() ?? undefined);
       setStorageError(undefined);
+      if (forgotVault) return refreshCredentialStorage();
       return finishForgettingConnection().catch(() => {
         if (hasUnfinishedRevocation()) setStorageError(forgetError);
       });
@@ -780,6 +1019,29 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   function disconnect() {
     if (disconnecting) return;
     const saved = savedConnection.current;
+    if (restoringSelection?.vault && !saved) {
+      switchInstance(resolveDefaultInstance(roster.current, readDefaultInstance()));
+      return;
+    }
+    if (saved?.inVault) {
+      // Canceling a vault read before it starts does not revoke the restorable record.
+      const marked = markVaultCredentialRevoked(saved.id);
+      switchInstance(resolveDefaultInstance(roster.current, readDefaultInstance()));
+      setDisconnecting(true);
+      void forgetVaultCredential(saved.profile.id, saved.id).then(() => setStorageError(undefined), () => {
+        const warning = marked ? forgetError : revokeError;
+        setStorageError(warning);
+        void queueVaultCredentialRevocation(saved.profile.id, saved.id).then(() => {
+          setStorageError((current) => current === warning ? undefined : current);
+          void refreshCredentialStorage();
+        }).catch(() => undefined);
+      }).finally(() => {
+        setRestoredSelection((current) => current?.id === saved.id ? undefined : current);
+        setDisconnecting(false);
+        void refreshCredentialStorage();
+      });
+      return;
+    }
     const id = profile.mode === "native" ? (saved?.id ?? restoringId) : undefined;
     const confirmed =
       saved?.id === id ||
@@ -857,8 +1119,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         moveInstance,
         setDefaultInstance,
         token,
-        restoring: !!restoringId || preparingConnection,
-        restoredConnection: !!restoredId,
+        restoring: credentialStorage === undefined || !!restoringId || preparingConnection,
+        restoredConnection: credentialStorage === "legacy" && !!restoredId,
         disconnecting,
         remembering:
           remembering &&
@@ -875,7 +1137,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           else setShouldConnect(1);
         },
         disconnect,
-        forgetSavedConnection,
+        forgetSavedConnection: () => forgetSavedConnection("legacy"),
+        forgetAllSavedCredentials: () => forgetSavedConnection("per-profile"),
+        credentialMode: vault ? "per-profile" : credentialStorage === "legacy" && canRememberConnection() ? "legacy" : "unavailable",
+        savedCredentialProfiles,
+        hasSavedCredentials: Boolean(vault?.hasCredentials),
+        prepareEnableProfileCredentials,
+        useSavedCredential,
+        forgetProfileCredential,
       }}
     >
       {children}
