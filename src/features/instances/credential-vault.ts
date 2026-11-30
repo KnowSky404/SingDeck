@@ -55,6 +55,11 @@ const reservationLifetime = 5 * 60 * 1000;
 const revocationPrefix = "singdeck.profile-credentials.revoked.";
 export const credentialVaultChangeKey = "singdeck.profile-credentials.changed";
 
+export function isCredentialVaultStorageChange(key: string | null) {
+  return key === null || key === credentialVaultChangeKey || key.startsWith(revocationPrefix) ||
+    key === databaseName || key.startsWith(`${databaseName}.revoked.`);
+}
+
 function storageFailure() {
   return new Error("Could not access saved connections. Check your browser storage settings.");
 }
@@ -266,6 +271,7 @@ function notifyChange() {
   } catch {
     // The durable transaction remains authoritative.
   }
+  globalThis.dispatchEvent?.(new Event(credentialVaultChangeKey));
 }
 
 function publicState(contents: VaultContents): VaultState {

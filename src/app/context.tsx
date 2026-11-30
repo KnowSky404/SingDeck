@@ -1,6 +1,7 @@
 import { createContext, useContext } from "react";
 import type { InstanceSession } from "@/api/session";
 import type { Snapshot } from "@/api/state";
+import type { InstanceOverviewResult } from "@/features/instances/foreground-overview";
 import type { Profile, ProfileDetails } from "@/features/instances/profiles";
 import type { Translate } from "@/lib/i18n";
 import type { Version } from "@/proto/daemon/started_service_pb";
@@ -29,6 +30,8 @@ export interface Workspace extends DisplayPreferences {
   setDefaultInstance: (id: string) => Promise<void>;
   saveProfile: (binding: Profile, endpoint: string, token: string, remember: boolean) => void;
   probeProfile: (binding: Profile, endpoint: string, token: string, signal: AbortSignal) => Promise<Version | undefined>;
+  captureInstanceOverviewAuthority: () => AbortSignal;
+  sampleSavedInstance: (binding: Profile, signal: AbortSignal) => Promise<InstanceOverviewResult>;
   connectionFormRevision: number;
   connect: () => void;
   disconnect: () => void;

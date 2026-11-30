@@ -25,6 +25,7 @@ import { Input } from "@/components/ui/input";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Notice } from "@/components/shared";
 import { cn } from "@/lib/utils";
+import { ForegroundOverviewPanel } from "./foreground-overview-panel";
 import { PROFILE_LIMIT, type Profile } from "./profiles";
 
 const statusLabels = {
@@ -153,7 +154,7 @@ export default function InstancesPage() {
       {workspace.credentialMode === "per-profile" && workspace.storageError && (
         <Notice title={t("Settings not persisted")}>{t(workspace.storageError)}</Notice>
       )}
-      <ul className={cn("grid gap-3", layout === "cards" && "sm:grid-cols-2")}>
+      <ul aria-label={t("Instances")} className={cn("grid gap-3", layout === "cards" && "sm:grid-cols-2")}>
         {profiles.map((item, index) => {
           const active = item.id === profile.id;
           const phase = active ? snapshot.phase : "disconnected";
@@ -228,6 +229,7 @@ export default function InstancesPage() {
           );
         })}
       </ul>
+      <ForegroundOverviewPanel locked={locked} />
       <Dialog open={credentialAction !== undefined} onOpenChange={(open) => {
         if (!open && !busy) setCredentialAction(undefined);
       }}>
