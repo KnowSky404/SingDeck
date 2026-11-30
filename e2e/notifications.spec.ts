@@ -148,6 +148,203 @@ test("notification center isolates native messages, filters history, and request
   expect(errors).toEqual([]);
 });
 
+test("desktop alerts follow effective permission and require opt-in after revocation", async ({ page, isMobile }) => {
+  if (isMobile) await page.setViewportSize({ width: 320, height: 740 });
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text());
+  });
+  const sessionModule = "/src/api/session.ts";
+  const original = `${sessionModule}?desktop-alert-test-original`;
+  await page.route((url) => url.pathname === sessionModule && !url.searchParams.has("desktop-alert-test-original"),
+    (route) => route.fulfill({
+      contentType: "application/javascript",
+      body: `
+        import { InstanceSession as Original } from ${JSON.stringify(original)};
+        const demoSessions = new Set();
+        export class InstanceSession extends Original {
+          constructor(...args) {
+            super(...args);
+            if (this.profile.mode === "mock") demoSessions.add(this);
+          }
+        }
+        document.addEventListener("test-queue-desktop-notice", async ({ detail: button }) => {
+          const demo = [...demoSessions].find((session) => session.getSnapshot().serviceActionsReady);
+          if (!demo?.signal || demo.signal.aborted) return;
+          await demo.runSTUN({}, demo.signal, () => {});
+          if (!button) return;
+          const published = demo.getSnapshot().notifications.some((notice) => notice.kind === "stunCompleted");
+          document.documentElement.dataset.pendingDesktopNotice = String(!published);
+          button.click();
+        });
+      `,
+    }));
+  await page.addInitScript(() => {
+    let permission: NotificationPermission = "granted";
+    let hidden = true;
+    let resolvePrompt: ((permission: NotificationPermission) => void) | undefined;
+    const status = Object.assign(new EventTarget(), { state: "granted" });
+    const query = navigator.permissions.query.bind(navigator.permissions);
+    Object.defineProperty(navigator.permissions, "query", {
+      value: async (descriptor: PermissionDescriptor) =>
+        descriptor.name === "notifications" ? status : query(descriptor),
+    });
+    Object.defineProperty(window, "Notification", {
+      value: class {
+        static get permission() {
+          return permission;
+        }
+        static requestPermission() {
+          const data = document.documentElement.dataset;
+          data.desktopPermissionRequests = String(Number(data.desktopPermissionRequests ?? 0) + 1);
+          return new Promise<NotificationPermission>((resolve) => { resolvePrompt = resolve; });
+        }
+        constructor() {
+          const data = document.documentElement.dataset;
+          data.desktopAlertDelivered = String(Number(data.desktopAlertDelivered ?? 0) + 1);
+        }
+      },
+    });
+    Object.defineProperty(document, "hidden", { get: () => hidden });
+    document.addEventListener("test-desktop-visibility", (event) => {
+      hidden = (event as CustomEvent<boolean>).detail;
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    document.addEventListener("test-desktop-permission", (event) => {
+      const changes = (event as CustomEvent<{ permission: NotificationPermission; via?: "change" | "focus" }>).detail;
+      permission = changes.permission;
+      if (changes.via === "change") status.dispatchEvent(new Event("change"));
+      if (changes.via === "focus") window.dispatchEvent(new Event("focus"));
+    });
+    document.addEventListener("test-desktop-prompt-granted", () => {
+      resolvePrompt?.("granted");
+      resolvePrompt = undefined;
+    });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Explore demo", exact: true }).click();
+  await page.getByRole("link", { name: /^Notifications\b/ }).click();
+  await expect(page).toHaveURL(/#\/notifications$/);
+  await expect(page.getByRole("heading", { name: "Notifications", exact: true })).toBeVisible();
+
+  const html = page.locator("html");
+  const enable = page.getByRole("button", { name: "Enable desktop alerts", exact: true });
+  const disable = page.getByRole("button", { name: "Disable desktop alerts", exact: true });
+  const blocked = page.getByText("Desktop alerts are blocked in browser settings.", { exact: true });
+  const existingNotice = page.getByRole("listitem").filter({
+    has: page.getByRole("heading", { name: "The core reported configuration deprecations.", exact: true }),
+  });
+  const changePermission = (permission: NotificationPermission, via?: "change" | "focus") =>
+    page.evaluate((detail) => {
+      document.dispatchEvent(new CustomEvent("test-desktop-permission", { detail }));
+    }, { permission, via });
+  const changeVisibility = (hidden: boolean) => page.evaluate((detail) => {
+    document.dispatchEvent(new CustomEvent("test-desktop-visibility", { detail }));
+  }, hidden);
+  const resolveGrant = () => page.evaluate(async () => {
+    document.dispatchEvent(new Event("test-desktop-prompt-granted"));
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  });
+
+  await expect(existingNotice).toBeVisible();
+  await enable.click();
+  await expect(disable).toBeVisible();
+  await expect(html).not.toHaveAttribute("data-desktop-permission-requests");
+
+  await changePermission("denied", "change");
+  await expect(blocked).toBeVisible();
+  await expect(disable).toHaveCount(0);
+  await changePermission("granted", "focus");
+  await expect(enable).toBeEnabled();
+  await enable.click();
+  await expect(disable).toBeVisible();
+  await expect(html).not.toHaveAttribute("data-desktop-permission-requests");
+
+  await disable.evaluate((button: HTMLButtonElement) => {
+    document.dispatchEvent(new CustomEvent("test-desktop-permission", { detail: { permission: "default" } }));
+    button.click();
+  });
+  await expect(enable).toBeEnabled();
+  await expect(html).not.toHaveAttribute("data-desktop-permission-requests");
+  await changePermission("granted", "focus");
+  await enable.click();
+  await expect(disable).toBeVisible();
+
+  await changePermission("default", "change");
+  await expect(enable).toBeEnabled();
+  await enable.click();
+  await expect(html).toHaveAttribute("data-desktop-permission-requests", "1");
+  await resolveGrant();
+  await expect(enable).toBeEnabled();
+
+  await enable.evaluate((button: HTMLButtonElement) => {
+    button.click();
+    button.click();
+  });
+  await expect(html).toHaveAttribute("data-desktop-permission-requests", "2");
+  await changePermission("denied", "change");
+  await expect(blocked).toBeVisible();
+  await changePermission("granted", "change");
+  await expect(enable).toBeEnabled();
+  await resolveGrant();
+  await expect(disable).toHaveCount(0);
+  await enable.click();
+  await expect(disable).toBeVisible();
+  await expect(html).toHaveAttribute("data-desktop-permission-requests", "2");
+  await existingNotice.getByRole("button", { name: "Mark as read", exact: true }).click();
+  await expect(existingNotice.getByRole("button", { name: "Mark as unread", exact: true })).toBeVisible();
+  await expect(html).not.toHaveAttribute("data-desktop-alert-delivered");
+
+  await disable.click();
+  await enable.evaluate((button) => {
+    // Opt in in the same microtask as the queued notice, before the session can publish it.
+    document.dispatchEvent(new CustomEvent("test-queue-desktop-notice", { detail: button }));
+  });
+  await expect(html).toHaveAttribute("data-pending-desktop-notice", "true");
+  await expect(disable).toBeVisible();
+  const stunNotice = page.getByRole("listitem").filter({
+    has: page.getByRole("heading", { name: "STUN test completed.", exact: true }),
+  });
+  await expect(stunNotice).toBeVisible();
+  await expect(html).not.toHaveAttribute("data-desktop-alert-delivered");
+
+  const queueNotice = () => page.evaluate(() => document.dispatchEvent(new CustomEvent("test-queue-desktop-notice")));
+  const expectOccurrences = (count: number) => expect(stunNotice.getByText(`${count} occurrences`, { exact: true })).toBeVisible();
+  await queueNotice();
+  await expectOccurrences(2);
+  await expect(html).toHaveAttribute("data-desktop-alert-delivered", "1");
+
+  await changeVisibility(false);
+  await changePermission("denied");
+  await expect(disable).toBeVisible();
+  await queueNotice();
+  await expectOccurrences(3);
+  await expect(blocked).toBeVisible();
+  await expect(html).toHaveAttribute("data-desktop-alert-delivered", "1");
+
+  await changePermission("granted");
+  await changeVisibility(true);
+  await expect(enable).toBeEnabled();
+  await queueNotice();
+  await expectOccurrences(4);
+  await expect(html).toHaveAttribute("data-desktop-alert-delivered", "1");
+
+  await changePermission("default", "change");
+  await enable.click();
+  await expect(html).toHaveAttribute("data-desktop-permission-requests", "3");
+  await changePermission("granted", "change");
+  await enable.click();
+  await expect(disable).toBeVisible();
+  await expect(html).toHaveAttribute("data-desktop-permission-requests", "3");
+  await resolveGrant();
+  await expect(disable).toBeVisible();
+  await queueNotice();
+  await expectOccurrences(5);
+  await expect(html).toHaveAttribute("data-desktop-alert-delivered", "2");
+  expect(errors).toEqual([]);
+});
+
 test("diagnostic notices open the related tool without running a test", async ({ page, isMobile }) => {
   if (isMobile) await page.setViewportSize({ width: 320, height: 740 });
   await page.goto("/");
