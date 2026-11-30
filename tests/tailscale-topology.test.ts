@@ -112,6 +112,57 @@ it("uses generic labels for address-shaped names and for a reported exit sharing
   });
 });
 
+it("withholds compressed and padded IPv6 forms after an address is observed", () => {
+  const privacy = new TailscaleTopologyPrivacy();
+  const aliases = [
+    "fd7a-115c-a1e0--22", "fd7a-115c-a1e0-0022", "cabinet-fd7a-115c-a1e0-0000-0022", "cabinetfd7a-115c-a1e0-22backup",
+  ];
+  const endpoints = aliases.map((endpointTag) => create(TailscaleEndpointStatusSchema, {
+    endpointTag, backendState: "Running", canShareFiles: true, unreadFileCount: 2,
+  }));
+  const register = vi.fn(() => 41);
+  expect(tailscaleEndpoints([endpoints[1]], redact, register, privacy)[0]).toMatchObject({
+    tag: aliases[1], taildropReadTarget: 41, unreadFileCount: 2,
+  });
+  register.mockClear();
+  const telemetry = create(TailscaleEndpointStatusSchema, {
+    endpointTag: "receiver", backendState: "Running", self: { tailscaleIPs: ["fd7a:115c:a1e0::22"] },
+    userGroups: [{ peers: aliases.map((hostName) => ({ hostName })) }],
+  });
+  const [row, ...masked] = tailscaleEndpoints([telemetry, ...endpoints], redact, register, privacy);
+  expect(row.topology?.groups[0].peers).toEqual(aliases.map((_, index) => ({ number: index + 1, online: false })));
+  expect(masked).toEqual(aliases.map(() => ({ tag: "[redacted]", state: "Running" })));
+  expect(tailscaleEndpoints(endpoints, redact, register, privacy)).toEqual(masked);
+  expect(register).not.toHaveBeenCalled();
+});
+
+it("preserves an ordinary exact mark target alongside official login and filters the private URL parts", () => {
+  const privacy = new TailscaleTopologyPrivacy();
+  const login = create(TailscaleEndpointStatusSchema, {
+    endpointTag: "login-required", backendState: "NeedsLogin",
+    authURL: "https://userinfo-shadow:password-shadow@login.tailscale.com:443/a/path-shadow/../step?auth=%2571uery-shadow#fragment-shadow",
+  });
+  const aliases = ["userinfo-shadow", "password-shadow", "path-shadow", "query-shadow", "fragment-shadow"];
+  const link = create(TailscaleEndpointStatusSchema, {
+    endpointTag: "tailscale", backendState: "Running", canShareFiles: true, unreadFileCount: 3,
+  });
+  const register = vi.fn(() => 42);
+  const endpoints = aliases.map((endpointTag) => create(TailscaleEndpointStatusSchema, { endpointTag, backendState: "Running" }));
+  expect(tailscaleEndpoints([login, link, ...endpoints], redact, register, privacy).slice(1)).toEqual([
+    { tag: "tailscale", state: "Running", unreadFileCount: 3, taildropReadTarget: 42 },
+    ...aliases.map(() => ({ tag: "[redacted]", state: "Running" })),
+  ]);
+  expect(register).toHaveBeenCalledExactlyOnceWith("tailscale", 3);
+  register.mockClear();
+
+  login.authURL = "https://login.tailscale.com.lookalike.invalid/a/synthetic";
+  const lookalike = create(TailscaleEndpointStatusSchema, { endpointTag: "lookalike", backendState: "Running" });
+  expect(tailscaleEndpoints([login, link, lookalike], redact, register, privacy).slice(1)).toEqual([
+    { tag: "[redacted]", state: "Running" }, { tag: "[redacted]", state: "Running" },
+  ]);
+  expect(register).not.toHaveBeenCalled();
+});
+
 it("bounds the complete view and only names an unambiguous admitted peer as the reported exit", () => {
   const peers = Array.from({ length: TAILSCALE_PEER_LIMIT }, (_, index) => create(TailscalePeerSchema, {
     hostName: `workstation-${index}`, stableID: `native-peer-${index}`,

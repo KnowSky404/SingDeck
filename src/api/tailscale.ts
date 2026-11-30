@@ -11,7 +11,8 @@ const privatePartsLengthLimit = 512 * 1024;
 const shortName = /^[A-Za-z](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/u;
 const ipv4Alias = /(?:^|[^a-z0-9])(?:\d{1,3}[.-]){3}\d{1,3}(?=$|[^a-z0-9])/u;
 const expandedIpv6Alias = /(?:^|[^a-z0-9])(?:[a-f0-9]{1,4}[-:]){7}[a-f0-9]{1,4}(?=$|[^a-z0-9])/u;
-const compressedIpv6Literal = /(?:^|[^a-z0-9])[a-f0-9]{0,4}(?::[a-f0-9]{1,4}){0,6}::(?:[a-f0-9]{1,4}:){0,6}[a-f0-9]{0,4}(?=$|[^a-z0-9])/u;
+const compressedIpv6Alias = /(?:^|[^a-z0-9])[a-f0-9]{0,4}(?:[:-][a-f0-9]{1,4}){0,6}(?:::|--)(?:[a-f0-9]{1,4}[:-]){0,6}[a-f0-9]{0,4}(?=$|[^a-z0-9])/u;
+const ipv6Hextet = /^[a-f0-9]{1,4}$/u;
 
 // Backend states recognized by sing-box v1.14.0 in experimental/locale/locale.go.
 export const tailscaleStateLabels = {
@@ -62,11 +63,34 @@ function* peerPrivateFields(peer?: TailscalePeer) {
   yield* peer.sshHostKeys;
 }
 
+function parseURL(value: string) {
+  try {
+    return new URL(value);
+  } catch {
+    return undefined;
+  }
+}
+
+function* privateAuthURLFields(value: string) {
+  if (!value) return;
+  const url = value.length <= privateFieldLength ? parseURL(value) : undefined;
+  const publicLogin = url?.protocol === "https:" && url.hostname === "login.tailscale.com"
+    ? /^https:\/\/(?:([^/?#\\]*)@)?login\.tailscale\.com(?::443)?([/?#\\][\s\S]*)?$/iu.exec(value.trim())
+    : null;
+  if (!publicLogin) {
+    yield value;
+    return;
+  }
+  // Preserve raw private URL text, including path segments removed by URL normalization.
+  yield publicLogin[1] ?? "";
+  yield publicLogin[2] ?? "";
+}
+
 function* topologyPrivateFields(endpoints: readonly EndpointObservation[]) {
   for (const endpoint of endpoints) {
     if (!Object.hasOwn(tailscaleStateLabels, endpoint.backendState)) yield endpoint.backendState;
     yield endpoint.stateText ?? "";
-    yield endpoint.authURL ?? "";
+    yield* privateAuthURLFields(endpoint.authURL ?? "");
     yield endpoint.networkName ?? "";
     yield endpoint.magicDNSSuffix ?? "";
     yield* endpoint.certDomains ?? [];
@@ -87,9 +111,18 @@ function* topologyPrivateFields(endpoints: readonly EndpointObservation[]) {
 function* privateLabelParts(value: string) {
   for (let depth = 0; depth <= 2; depth++) {
     const normalized = value.normalize("NFKC").toLowerCase();
-    // Also retain the reported address's hyphenated spelling as a unit.
-    if (/^(?:\d{1,3}\.){3}\d{1,3}$/u.test(normalized) || /^[\da-f]{0,4}:(?:[\da-f]{0,4}:)+[\da-f]{0,4}$/u.test(normalized)) {
-      yield normalized.replace(/^[.:]+|[.:]+$/gu, "").replace(/[.:]+/gu, "-");
+    if (/^(?:\d{1,3}\.){3}\d{1,3}$/u.test(normalized)) {
+      yield normalized.replaceAll(".", "-");
+      return;
+    }
+    const ipv6 = normalized.includes(":") && /^[\da-f.:]{2,45}$/u.test(normalized)
+      ? parseURL(`http://[${normalized}]/`)?.hostname : undefined;
+    if (ipv6) {
+      const observedAlias = normalized.replace(/^[.:]+|[.:]+$/gu, "").replace(/[.:]+/gu, "-");
+      if (observedAlias) yield observedAlias;
+      // A hostname alias may collapse any zero run. Retain the canonical nonzero hextets as one value.
+      const hextets = ipv6.slice(1, -1).split(":").filter((part) => part && part !== "0");
+      if (hextets.length) yield { ipv6: hextets.join("-") };
       return;
     }
     yield* normalized.match(/[a-z0-9-]+/gu) ?? [];
@@ -100,14 +133,31 @@ function* privateLabelParts(value: string) {
   }
 }
 
+function hasIpv6Alias(words: readonly string[], knownAddresses: ReadonlySet<string>) {
+  if (!knownAddresses.size) return false;
+  for (let start = 0; start < words.length; start++) {
+    let address = "";
+    const end = Math.min(start + 8, words.length);
+    for (let index = start; index < end && ipv6Hextet.test(words[index]); index++) {
+      const hextet = words[index].replace(/^0+/u, "");
+      if (!hextet) continue;
+      address = address ? `${address}-${hextet}` : hextet;
+      if (knownAddresses.has(address)) return true;
+    }
+  }
+  return false;
+}
+
 /** Retains private label components observed on the current connection, including omitted rows. */
 export class TailscaleTopologyPrivacy {
   private readonly parts = new Map<string, boolean>();
+  private readonly ipv6Addresses = new Set<string>();
   private partsLength = 0;
   private limited = false;
 
   clear() {
     this.parts.clear();
+    this.ipv6Addresses.clear();
     this.partsLength = 0;
     this.limited = false;
   }
@@ -118,6 +168,13 @@ export class TailscaleTopologyPrivacy {
     return false;
   }
 
+  private reserve(length: number) {
+    if (this.parts.size + this.ipv6Addresses.size === privatePartLimit ||
+        this.partsLength + length > privatePartsLengthLimit) return false;
+    this.partsLength += length;
+    return true;
+  }
+
   retain(endpoints: readonly EndpointObservation[]) {
     if (this.limited) return false;
     let scanned = 0;
@@ -126,15 +183,17 @@ export class TailscaleTopologyPrivacy {
       const value = opaque ? field.stableID : field;
       if (++scanned > privateFieldLimit || value.length > privateFieldLength) return this.withhold();
       for (const part of privateLabelParts(value)) {
-        if (!part) continue;
+        if (typeof part !== "string") {
+          if (!this.ipv6Addresses.has(part.ipv6)) {
+            if (!this.reserve(part.ipv6.length)) return this.withhold();
+            this.ipv6Addresses.add(part.ipv6);
+          }
+          continue;
+        }
         const substring = opaque || part.length >= 4 || part.includes("-");
         const previous = this.parts.get(part);
         if (previous === true || previous === substring) continue;
-        if (previous === undefined) {
-          if (this.parts.size === privatePartLimit || this.partsLength + part.length > privatePartsLengthLimit)
-            return this.withhold();
-          this.partsLength += part.length;
-        }
+        if (previous === undefined && !this.reserve(part.length)) return this.withhold();
         this.parts.set(part, substring);
       }
     }
@@ -144,9 +203,10 @@ export class TailscaleTopologyPrivacy {
   allows(label: string) {
     if (this.limited) return false;
     const normalized = label.normalize("NFKC").toLowerCase();
-    if (ipv4Alias.test(normalized) || expandedIpv6Alias.test(normalized) || compressedIpv6Literal.test(normalized))
+    if (ipv4Alias.test(normalized) || expandedIpv6Alias.test(normalized) || compressedIpv6Alias.test(normalized))
       return false;
     const words = normalized.split(/[^a-z0-9]+/u);
+    if (hasIpv6Alias(words, this.ipv6Addresses)) return false;
     for (const [part, substring] of this.parts) {
       if (substring ? normalized.includes(part) : words.includes(part)) return false;
     }

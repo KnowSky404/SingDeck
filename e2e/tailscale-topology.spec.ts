@@ -123,8 +123,9 @@ test("shows read-only Tailscale topology from the current subscription without p
   const token = randomBytes(24).toString("hex");
   const privateMarker = "synthetic-tailnet-private";
   const selfAddress = "192.0.2.10";
-  const peerAddress = "2001:db8::11";
-  const expandedAddressAlias = "node-2001-db8-0-0-0-0-0-11";
+  const peerAddress = "fd7a:115c:a1e0::22";
+  const expandedAddressAlias = "node-fd7a-115c-a1e0-0-0-0-0-22";
+  const compactAddressAliases = ["fd7a-115c-a1e0--22", "fd7a-115c-a1e0-0022"];
   const studioID = `${privateMarker}-studio-id`;
   const compatibilityAlias = `ſ${studioID.slice(1)}`;
   const portableID = `${privateMarker}-portable-id`;
@@ -153,7 +154,9 @@ test("shows read-only Tailscale topology from the current subscription without p
       exitNode: { stableID: studioID, hostName: studio.hostName, tailscaleIPs: [peerAddress], online: true },
     }],
   });
-  const privateValues = [privateMarker, token, selfAddress, peerAddress, compatibilityAlias, expandedAddressAlias];
+  const privateValues = [
+    privateMarker, token, selfAddress, peerAddress, compatibilityAlias, expandedAddressAlias, ...compactAddressAliases,
+  ];
   try {
     await openSettings(page, fixture);
     const entry = page.getByRole("link", { name: "Tailscale endpoint status", exact: true });
@@ -193,17 +196,24 @@ test("shows read-only Tailscale topology from the current subscription without p
         { hostName: studioID, stableID: "replacement-node-id", online: true },
         { hostName: compatibilityAlias, stableID: "replacement-alias-id", online: false },
         { hostName: expandedAddressAlias, stableID: "replacement-address-id", online: false },
+        ...compactAddressAliases.map((hostName) => ({ hostName, online: true })),
       ] }],
       exitNode: { stableID: portableID, online: true },
-    }] });
+    }, ...compactAddressAliases.map((endpointTag) => ({
+      endpointTag, backendState: "Running", canShareFiles: true, unreadFileCount: 2,
+    }))] });
     await expect(page.getByText("Exit node selected", { exact: true })).toBeVisible();
-    await expect(page.getByText("Running", { exact: true })).toBeVisible();
+    await expect(page.getByText("Running", { exact: true })).toHaveCount(3);
     await expect(page.getByRole("heading", { name: endpointTag, exact: true })).toHaveCount(0);
     await expect(studioLabel).toHaveCount(0);
     await expect(portableLabel).toHaveCount(1);
     await expect(page.getByText("Peer 2", { exact: true })).toBeVisible();
     await expect(page.getByText("Peer 3", { exact: true })).toBeVisible();
     await expect(page.getByText("Peer 4", { exact: true })).toBeVisible();
+    await expect(page.getByText("Peer 5", { exact: true })).toBeVisible();
+    await expect(page.getByText("Peer 6", { exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "[redacted]", exact: true })).toHaveCount(3);
+    await expect(page.getByRole("button", { name: "Mark inbox read", exact: true })).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "Peer group 2", exact: true })).toHaveCount(0);
     await expectPrivateFieldsHidden(page, privateValues);
 
@@ -218,6 +228,47 @@ test("shows read-only Tailscale topology from the current subscription without p
     await page.getByRole("link", { name: "Back to Settings", exact: true }).click();
     await expect(entry).toBeFocused();
     await expect.poll(fixture.canceled).toBe(1);
+    expect(fixture.subscriptions()).toBe(1);
+    expect(fixture.unexpectedMethods).toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("keeps the safe mark-read target alongside an official Tailscale login prompt", async ({ page, baseURL, isMobile }) => {
+  if (!baseURL) throw new Error("The Playwright app URL is required.");
+  if (isMobile) await page.setViewportSize({ width: 320, height: 740 });
+  const token = randomBytes(24).toString("hex");
+  const privatePath = "synthetic-native-login-path";
+  const running = { endpointTag: "tailscale", backendState: "Running", canShareFiles: true, unreadFileCount: 3 };
+  const login = {
+    endpointTag: "waiting-node", backendState: "NeedsLogin", authURL: `https://login.tailscale.com/a/${privatePath}`,
+  };
+  const fixture = createTopologyFixture(new URL(baseURL).origin, token, {
+    endpoints: [running, login, { ...running, endpointTag: privatePath }],
+  });
+  try {
+    await openSettings(page, fixture);
+    await page.getByRole("link", { name: "Tailscale endpoint status", exact: true }).press("Enter");
+    await expect(page.getByText("Login required", { exact: true })).toBeVisible();
+    const heading = page.getByRole("heading", { name: running.endpointTag, exact: true });
+    await expect(heading).toBeVisible();
+    await expect(page.getByRole("heading", { name: "[redacted]", exact: true })).toHaveCount(1);
+    const mark = page.getByRole("button", { name: "Mark inbox read", exact: true });
+    await expect(mark).toHaveCount(1);
+    await expect(heading.locator("..").getByText("3", { exact: true })).toBeVisible();
+    await expectPrivateFieldsHidden(page, [token, privatePath, login.authURL]);
+
+    await mark.click();
+    const dialog = page.getByRole("dialog", { name: "Mark inbox read?", exact: true });
+    await expect(dialog.getByText(running.endpointTag, { exact: true })).toBeVisible();
+    fixture.publish({ endpoints: [running, { ...login, authURL: `${login.authURL}?state=${running.endpointTag}` }] });
+    await expect(dialog).toBeHidden();
+    await expect(heading).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "[redacted]", exact: true })).toHaveCount(1);
+    await expect(page.getByText("Running", { exact: true })).toBeVisible();
+    await expect(mark).toHaveCount(0);
+    await expectPrivateFieldsHidden(page, [token, privatePath]);
     expect(fixture.subscriptions()).toBe(1);
     expect(fixture.unexpectedMethods).toEqual([]);
   } finally {
