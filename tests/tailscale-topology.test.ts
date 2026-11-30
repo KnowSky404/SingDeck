@@ -1,7 +1,7 @@
 import { create } from "@bufbuild/protobuf";
 import { Code } from "@connectrpc/connect";
 import { expect, it, vi } from "vitest";
-import { limitGrpcWebResponse } from "@/api/bounded-grpc-web";
+import { GrpcWebResponseLimitError, limitGrpcWebResponse, TAILSCALE_STATUS_FRAME_LIMIT } from "@/api/bounded-grpc-web";
 import { TAILSCALE_PEER_LIMIT, tailscaleEndpoints, TailscaleTopologyPrivacy } from "@/api/tailscale";
 import { TailscaleEndpointStatusSchema, TailscalePeerSchema } from "@/proto/daemon/started_service_pb";
 
@@ -69,6 +69,49 @@ it("retains observed privacy across frames and withholds the corresponding compa
   expect(currentNames()).toEqual(["synthetic-former-node", undefined]);
 });
 
+it("redacts endpoint tags reflecting current or previous private identity while keeping ordinary tags and status", () => {
+  const privacy = new TailscaleTopologyPrivacy();
+  const longID = `synthetic-node-${"p".repeat(90)}`;
+  const previous = create(TailscaleEndpointStatusSchema, {
+    backendState: "NeedsLogin", authURL: "https://login.invalid/?state=%2573ynthetic-prompt",
+    self: { stableID: longID, tailscaleIPs: ["100.64.5.19", "fd7a:115c:a1e0::22"] },
+    userGroups: [{ userID: 1n, loginName: "synthetic-owner@example.invalid", peers: [{ stableID: "x-y" }] }],
+  });
+  const reflectedTags = [longID, "case-SYNTHETIC-OWNER", "prefix-synthetic-prompt", "lan 100.64.5.19", "[fd7a:115c:a1e0::22]", "box-yield"];
+  const current = reflectedTags.map((endpointTag) => create(TailscaleEndpointStatusSchema, { endpointTag, backendState: "Running" }));
+  const ordinary = create(TailscaleEndpointStatusSchema, {
+    endpointTag: "edge-1", backendState: "Running", canShareFiles: true, unreadFileCount: 1,
+  });
+  const hidden = reflectedTags.map(() => ({ tag: "[redacted]", state: "Running" }));
+  expect(tailscaleEndpoints([previous, ...current, ordinary], redact, undefined, privacy).slice(1)).toEqual([
+    ...hidden, { tag: "edge-1", state: "Running", unreadFileCount: 1 },
+  ]);
+  ordinary.unreadFileCount = 2;
+  expect(tailscaleEndpoints(current, redact, undefined, privacy)).toEqual(hidden);
+  expect(tailscaleEndpoints([ordinary], redact, undefined, privacy)).toEqual([
+    { tag: "edge-1", state: "Running", unreadFileCount: 2 },
+  ]);
+});
+
+it("uses generic labels for address-shaped names and for a reported exit sharing the self identity", () => {
+  const endpoint = create(TailscaleEndpointStatusSchema, {
+    backendState: "Running", self: { hostName: "local-device", stableID: "shared-id" },
+    exitNode: { stableID: "shared-id" }, userGroups: [{ peers: [
+      { hostName: "livingroom", stableID: "shared-id" },
+      { hostName: "fd7a-115c-a1e0-0000-0000-0000-0000-0022", tailscaleIPs: ["fd7a:115c:a1e0::22"] },
+      { hostName: "forward-a1b2-3c4d-0-0-0-0-0-55" },
+    ] }],
+  });
+  expect(tailscaleEndpoints([endpoint], redact)[0].topology).toEqual({
+    self: { name: "local-device", online: false },
+    groups: [{ number: 1, peers: [
+      { number: 1, name: "livingroom", online: false },
+      { number: 2, online: false }, { number: 3, online: false },
+    ] }],
+    exit: {}, limited: false,
+  });
+});
+
 it("bounds the complete view and only names an unambiguous admitted peer as the reported exit", () => {
   const peers = Array.from({ length: TAILSCALE_PEER_LIMIT }, (_, index) => create(TailscalePeerSchema, {
     hostName: `workstation-${index}`, stableID: `native-peer-${index}`,
@@ -99,10 +142,13 @@ it("withdraws topology for the connection after exhausting the observed privacy 
   const [endpoint] = tailscaleEndpoints([running], redact, undefined, privacy);
   expect(endpoint.topology?.self?.name).toBe("office-desk");
   const oversized = create(TailscaleEndpointStatusSchema, {
-    backendState: "Stopped", certDomains: Array.from({ length: 2049 }, (_, index) => `private-domain-${index}`),
+    endpointTag: "other", backendState: "Stopped",
+    certDomains: Array.from({ length: 8193 }, (_, index) => `private-domain-${index}`),
   });
-  const limited = { tag: "fixture", state: "Running", topologyLimited: true };
-  expect(tailscaleEndpoints([running, oversized], redact, undefined, privacy)[0]).toEqual(limited);
+  const limited = { tag: "[redacted]", state: "Running", topologyLimited: true };
+  expect(tailscaleEndpoints([running, oversized], redact, undefined, privacy)).toEqual([
+    limited, { tag: "[redacted]", state: "Stopped" },
+  ]);
   expect(tailscaleEndpoints([], redact, undefined, privacy)).toEqual([]);
   expect(tailscaleEndpoints([running], redact, undefined, privacy)[0]).toEqual(limited);
   privacy.clear();
@@ -111,13 +157,15 @@ it("withdraws topology for the connection after exhausting the observed privacy 
 
 it("rejects oversized Tailscale gRPC-Web envelopes before reading and decoding the payload", async () => {
   const header = new Uint8Array(5);
-  new DataView(header.buffer).setUint32(1, 256 * 1024 + 1);
+  new DataView(header.buffer).setUint32(1, TAILSCALE_STATUS_FRAME_LIMIT + 1);
   const canceled = vi.fn();
   const response = new Response(new ReadableStream({
     start(controller) { controller.enqueue(header); },
     cancel: canceled,
   }));
   const bounded = limitGrpcWebResponse("http://127.0.0.1/daemon.StartedService/SubscribeTailscaleStatus", response);
-  await expect(bounded.arrayBuffer()).rejects.toMatchObject({ code: Code.ResourceExhausted });
+  const failed = bounded.arrayBuffer();
+  await expect(failed).rejects.toBeInstanceOf(GrpcWebResponseLimitError);
+  await expect(failed).rejects.toMatchObject({ code: Code.ResourceExhausted });
   expect(canceled).toHaveBeenCalledOnce();
 });
