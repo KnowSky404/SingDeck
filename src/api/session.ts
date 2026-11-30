@@ -45,6 +45,8 @@ import {
   projectTaildropFiles,
   projectTaildropReceiving,
   readTaildropDownload,
+  redactTaildropSenderIDs,
+  retainTaildropSenderIDs,
   taildropLabel,
   TAILDROP_DOWNLOAD_LIMIT,
   type TaildropReceivingReference,
@@ -242,6 +244,8 @@ export class InstanceSession {
   private taildropTag = "";
   private taildropInboxScope?: AbortSignal;
   private taildropSequence = 0;
+  private readonly taildropSenderIDs = new Set<string>();
+  private taildropSenderIDsOverflowed = false;
   private taildropReferences = new Map<string, TaildropReference>();
   private taildropReceivingReferences = new Map<string, TaildropReceivingReference>();
   private taildropReceivingCancellation?: {
@@ -420,6 +424,8 @@ export class InstanceSession {
     this.nextConnectionOutboundOrdinal = 0;
     this.versionReads.clear();
     this.resetTailscaleReadTargets();
+    this.taildropSenderIDs.clear();
+    this.taildropSenderIDsOverflowed = false;
     this.resetTaildrop();
     this.notificationHistory = [];
     this.topologyGeneration++;
@@ -1568,21 +1574,32 @@ export class InstanceSession {
 
   private applyTaildropInbox({ endpointTag, files, receiving }: TaildropInbox, stream: AbortSignal) {
     if (endpointTag !== this.taildropTag || this.taildropInboxScope !== stream) this.resetTaildrop();
-    const endpoint = taildropLabel(endpointTag, (value) => this.redactText(value));
+    const redact = (value: string) => this.redactText(value);
+    const endpoint = taildropLabel(endpointTag, redact);
+    // IDs may be repeated by other transfers after the reporting sender leaves the inbox.
+    this.taildropSenderIDsOverflowed ||= !retainTaildropSenderIDs(this.taildropSenderIDs, receiving);
     if (!endpoint || endpointTag.length > 160 || /[\p{Cc}\p{Cf}]/u.test(endpointTag)) {
       this.resetTaildrop();
       this.update({ taildropInbox: { endpoint: "", files: [], omitted: 0, receiving: [], receivingOmitted: 0 } });
       return;
     }
+    if (this.taildropSenderIDsOverflowed) {
+      this.resetTaildrop();
+      this.update({
+        taildropInbox: { endpoint, files: [], omitted: files.length, receiving: [], receivingOmitted: receiving.length },
+      });
+      return;
+    }
     this.taildropTag = endpointTag;
     this.taildropInboxScope = stream;
+    const redactLabel = redactTaildropSenderIDs(this.taildropSenderIDs, redact);
     const { references, rows, omitted } = projectTaildropFiles(
-      files, this.taildropReferences, () => ++this.taildropSequence, (value) => this.redactText(value),
+      files, this.taildropReferences, () => ++this.taildropSequence, redactLabel,
     );
     this.taildropReferences = references;
     const active = endpointTag === endpoint && endpoint !== "[redacted]"
       ? projectTaildropReceiving(
-        receiving, this.taildropReceivingReferences, () => ++this.taildropSequence, (value) => this.redactText(value),
+        receiving, this.taildropReceivingReferences, () => ++this.taildropSequence, redact, redactLabel,
       )
       : { references: new Map<string, TaildropReceivingReference>(), rows: [], omitted: receiving.length };
     this.taildropReceivingReferences = active.references;

@@ -3,6 +3,7 @@ import type { DownloadTaildropFileChunk, TaildropFile, TaildropReceivingFile } f
 import { safeNativeText } from "./notifications";
 
 export const TAILDROP_DOWNLOAD_LIMIT = 8 * 1024 * 1024;
+export const TAILDROP_SENDER_ID_LIMIT = 256;
 const TAILDROP_INBOX_LIMIT = 100;
 const TAILDROP_NAME_LIMIT = 160;
 const unsafeName = /[\\/:*?"<>|\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|[. ]$/u;
@@ -41,10 +42,30 @@ function taildropDisplayKey(name: string) {
 }
 
 function isTaildropFilename(name: string, redact: (value: string) => string) {
-  return name.length > 0 && name.length <= TAILDROP_NAME_LIMIT &&
+  return name.length > 0 && name.length <= TAILDROP_NAME_LIMIT && name !== "[redacted]" &&
     !unsafeName.test(name) && !reservedName.test(name.split(".", 1)[0].trimEnd()) &&
     new TextEncoder().encode(name).byteLength <= 240 &&
     taildropLabel(name, redact) === name;
+}
+
+export function retainTaildropSenderIDs(ids: Set<string>, files: readonly TaildropReceivingFile[]) {
+  for (const { senderID } of files) {
+    if (!senderID) continue;
+    if (senderID.length > TAILDROP_NAME_LIMIT) return false;
+    const id = senderID.normalize("NFC");
+    if (ids.has(id)) continue;
+    if (ids.size >= TAILDROP_SENDER_ID_LIMIT || id.length > TAILDROP_NAME_LIMIT) return false;
+    ids.add(id);
+  }
+  return true;
+}
+
+export function redactTaildropSenderIDs(ids: ReadonlySet<string>, redact: (value: string) => string) {
+  return (text: string) => {
+    const canonical = text.normalize("NFC");
+    for (const id of ids) if (canonical.includes(id)) return "[redacted]";
+    return redact(text);
+  };
 }
 
 function ambiguousTaildropLabels(files: readonly { name: string }[]) {
@@ -92,25 +113,24 @@ export function projectTaildropReceiving(
   previous: ReadonlyMap<string, TaildropReceivingReference>,
   nextId: () => number,
   redact: (value: string) => string,
+  redactLabel?: (value: string) => string,
 ) {
   // Names colliding in the full frame remain ambiguous even outside the display limit.
   const ambiguousLabels = ambiguousTaildropLabels(files);
-  const senderIDs = [...new Set(files.map(({ senderID }) => senderID)
-    .filter((id) => id.length > 0 && id.length <= TAILDROP_NAME_LIMIT)
-    .map((id) => id.normalize("NFC")))];
-  const redactReceivingLabel = (text: string) => {
-    const canonical = text.normalize("NFC");
-    return senderIDs.some((id) => canonical.includes(id)) ? "[redacted]" : redact(text);
-  };
   const references = new Map<string, TaildropReceivingReference>();
+  if (!redactLabel) {
+    const senderIDs = new Set<string>();
+    if (!retainTaildropSenderIDs(senderIDs, files)) return { references, rows: [], omitted: files.length };
+    redactLabel = redactTaildropSenderIDs(senderIDs, redact);
+  }
   for (const { name, senderID, senderName, receivedBytes, size } of files) {
     if (references.size === TAILDROP_INBOX_LIMIT) break;
     if (
       ambiguousLabels.has(taildropDisplayKey(name)) ||
-      !isTaildropFilename(name, redactReceivingLabel) || !isTaildropFilename(senderID, redact) ||
+      !isTaildropFilename(name, redactLabel) || !isTaildropFilename(senderID, redact) ||
       size < -1n || receivedBytes < 0n || (size >= 0n && receivedBytes > size)
     ) continue;
-    const label = taildropLabel(senderName, redactReceivingLabel);
+    const label = taildropLabel(senderName, redactLabel);
     const sender = label && label !== "[redacted]" ? label : undefined;
     // v1.14.0 reports -1 when the sender did not declare an HTTP content length.
     const total = size === -1n ? undefined : size;
