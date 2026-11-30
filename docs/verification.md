@@ -403,6 +403,8 @@ On the same candidate, Firefox 159.0 and WebKit 27.2 opened explicit Demo at `/p
 
 The 54-file build at `e8c099d` passed six loopback hosting checks in the Playwright 1.65.1 Linux image with only a loopback interface. Chromium 159.0.8154.6, Firefox 159.0 and WebKit 27.2 each loaded `/SingDeck/` at 1280 × 720 and `/preview/` at 320 × 740 under a scoped CSP. All six resolved the mount-relative manifest and decoded both icon sizes, opened explicit Demo, moved keyboard focus to the updated Traffic Analytics result, and kept the URL through reload. The browser contexts emitted no application errors or off-origin requests and reported zero service worker registrations and CacheStorage entries. This run exercised Linux browsers in desktop and mobile-sized viewports. Physical installation and target network access have separate acceptance.
 
+The 55-file `2350f21` production preview passed the same six checks. A separate headed Chromium 159.0.8154.6 run used the browser's DevTools PWA handler to install and launch `/preview/` in a standalone window, open Demo, reject a launch at `/SingDeck/`, then uninstall. It used a disposable profile and verified zero service worker registrations and CacheStorage entries. OS desktop shortcut integration and physical mobile installation require their target environments. [DevTools PWA commands](https://chromedevtools.github.io/devtools-protocol/tot/PWA/)
+
 Runtime Monitor and the Overview Traffic activity chart offer 1, 3 and 5 minute history windows for the current visit. Both start with the configured profile window. Display settings can choose a preferred native landing page. On the first verified native workspace entry, an empty hash uses that preference. An explicit hash takes priority, and Demo starts on its explicit Overview route. The fallback is Overview. Returning to an earlier blank history entry follows the normal Overview route. The landing-page preference is stored separately from the exported display settings. Runtime history is bounded and held in the active session. Distinct manifest identities on one origin still share that origin's storage boundary. [Runtime Monitor](../src/features/dashboard/runtime-monitor.tsx) · [Overview](../src/features/dashboard/page.tsx) · [Architecture](architecture.md)
 
 ### Overview card layout
@@ -422,6 +424,10 @@ Chromium desktop and emulated mobile verified actual file export and import, leg
 In a production Chromium 159.0.8154.6 browser, official sing-box 1.14.0/API 4 served the built-in dashboard and reported traffic from one isolated QA connection. Overview showed a nonzero chart while the browser switched through the 1-, 3- and 5-minute views. Later status updates and the confirmed connection close kept the 5-minute selection. The browser used one native status subscription throughout. This check used the stock one-minute profile default.
 
 Chromium desktop and 320px emulated mobile also exercised explicit Demo in the production build. Each series rendered 59–60, 179–180 and 299–300 samples as the selected interval widened. Keyboard and touch controls stayed within the viewport. Live updates kept the selected window, a later visit restored the default, and widening an empty view after more than five minutes kept expired samples hidden. The Runtime Monitor chart and keyboard regressions passed on the same build.
+
+### Documentation asset isolation
+
+Clean archived worktrees of `2350f21` used the same frozen Bun 1.4.4 and Node 24.22.3 toolchain. Adding new utility-like text to all four allowlisted Markdown files preserved every path and SHA-256 digest in the 55-file production build. The complete manifest also matched the original worktree build. Re-enabling the four sources while leaving the inserted text in place changed the CSS and its dependent asset names. Main and publication CI run the full route. [CI scope](development.md#ci-and-review-evidence)
 
 ### Credential handling and dependency audit
 
