@@ -61,15 +61,18 @@ function interruptFirstStatus(page: Page, statusURL: string) {
 const test = base.extend<{
   core: { secret: string; httpPort: number; stunServer: string };
   mobileCore: boolean;
+  spacedCredential: boolean;
 }>({
   mobileCore: [false, { option: true }],
-  core: async ({ baseURL, mobileCore }, use, info) => {
+  spacedCredential: [false, { option: true }],
+  core: async ({ baseURL, mobileCore, spacedCredential }, use, info) => {
     info.skip(
       !process.env.SING_BOX_BINARY || (info.project.name !== "desktop" && !mobileCore),
       "Requires the official sing-box binary and a production build for this project.",
     );
     const directory = await mkdtemp(`${tmpdir()}/singdeck-browser-`);
-    const secret = randomBytes(24).toString("hex");
+    const generated = randomBytes(24).toString("hex");
+    const secret = spacedCredential ? `  ${generated.slice(0, 24)}  ${generated.slice(24)}` : generated;
     const probe = createServer(serveDiagnostics);
     const udp = createSocket("udp4");
     udp.on("message", (request, remote) => {
@@ -361,7 +364,7 @@ test.describe("native connection log source lookup", () => {
 });
 
 test.describe("native log privacy projection", () => {
-  test.use({ mobileCore: true });
+  test.use({ mobileCore: true, spacedCredential: true });
 
   test("protects native log views, copy and export across display transformations", async ({ page, isMobile, core: { secret } }) => {
     await page.setViewportSize(isMobile ? { width: 320, height: 740 } : { width: 1280, height: 720 });
@@ -370,18 +373,23 @@ test.describe("native log privacy projection", () => {
     const midpoint = Math.floor(secret.length / 2);
     const first = secret.slice(0, midpoint);
     const second = secret.slice(midpoint);
+    const spaced = secret.trim().split(/ +/u).join("\u00A0");
     const ordinaryPrefix = "fixture control  ";
     const ordinaryStyled = "styled sample";
-    const ordinarySuffix = "\twith  spacing ";
-    const expectedMessages = ["fixture exact [redacted]", "[redacted]", "[redacted]", ordinaryPrefix + ordinaryStyled + ordinarySuffix];
+    const ordinarySuffix = "\twith  spacing \u2007样例 ";
+    const expectedMessages = [
+      "fixture exact [redacted]", "[redacted]", "[redacted]", "[redacted]", ordinaryPrefix + ordinaryStyled + ordinarySuffix,
+    ];
     const expectedMatches = expectedMessages.map(() => true);
+    const expectedRecent = expectedMessages.slice(-4);
     const payload = toBinary(LogSchema, create(LogSchema, {
       reset: true,
       messages: [
         `fixture exact ${secret}`,
         `fixture format ${first}\u200B${second}`,
         `fixture styled format ${first}\u001b[31m\uFE0F${second}\u001b[0m`,
-        `${ordinaryPrefix}\u001b[1m${ordinaryStyled}\u001b[0m${ordinarySuffix}`,
+        spaced,
+        `${ordinaryPrefix}\u202A\u001b[1m${ordinaryStyled}\u001b[0m\u202C${ordinarySuffix}`,
       ].map((message) => ({ level: LogLevel.INFO, message })),
     }));
     const frame = new Uint8Array(5 + payload.length);
@@ -420,11 +428,13 @@ test.describe("native log privacy projection", () => {
       await page.getByLabel("Bearer token", { exact: true }).fill(secret);
       const metadata = page.waitForResponse(`${rpc}/GetVersion`);
       await page.getByRole("button", { name: "Connect", exact: true }).click();
-      expect((await metadata).ok()).toBe(true);
+      const version = await metadata;
+      expect(version.ok()).toBe(true);
+      expect((await version.request().headerValue("authorization")) === `Bearer ${secret}`).toBe(true);
       await expect(page.getByRole("status").filter({ hasText: /^Connected$/ })).toBeVisible();
       const recent = page.locator(".recent-logs .log-message");
-      await expect(recent).toHaveCount(expectedMessages.length);
-      expect((await recent.allTextContents()).map((text, index) => text === expectedMessages[index])).toEqual(expectedMatches);
+      await expect(recent).toHaveCount(expectedRecent.length);
+      expect((await recent.allTextContents()).map((text, index) => text === expectedRecent[index])).toEqual(expectedMatches.slice(-4));
 
       await page.getByRole("link", { name: "View logs", exact: true }).click();
       const logConsole = page.getByLabel("Log messages", { exact: true });
