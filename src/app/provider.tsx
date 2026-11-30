@@ -1111,32 +1111,34 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     const revocation = saved ? revokeOwnedLegacyCredential(saved.profile, id) : confirmed
       ? revokeRememberedConnection(id)
       : revokeConfirmedRestore(id);
-    void revocation
-      .then((mode) => {
-        if (mode === "per-profile") {
-          setStorageError(undefined);
-          return refreshCredentialStorage();
-        }
+    const refreshAfterRevocation = (mode: ProfileStorageMode | void) => {
+      if (mode === "per-profile") return refreshCredentialStorage();
+      void finishForgettingConnection().catch(() => {
+        if (hasUnfinishedRevocation()) setStorageError(forgetError);
+      });
+    };
+    void revocation.then((mode) => {
+      if (mode !== "per-profile") {
         const selection = getRememberedSelection();
         if (!confirmed && selection?.id === id) setRestoredSelection(selection);
-        setStorageError((error) =>
-          error === restoreError ||
-          error === authRememberError ||
-          error === authRecovery ||
-          error === revokeError ||
-          error === forgetError
-            ? undefined
-            : error,
-        );
-        void finishForgettingConnection().catch(() => {
-          if (hasUnfinishedRevocation()) setStorageError(forgetError);
-        });
-      })
-      .catch(() => {
-        setRestoredSelection({ id, confirmed: !!confirmed });
-        setStorageError(revoked && pendingRevoked ? forgetError : revokeError);
-      })
-      .finally(() => setDisconnecting(false));
+      }
+      setStorageError((error) =>
+        mode === "per-profile" || error === restoreError || error === authRememberError || error === authRecovery ||
+        error === revokeError || error === forgetError ? undefined : error,
+      );
+      return refreshAfterRevocation(mode);
+    }, () => {
+      const warning = revoked && pendingRevoked ? forgetError : revokeError;
+      setRestoredSelection({ id, confirmed: !!confirmed });
+      setStorageError(warning);
+      if (saved) {
+        void revokeOwnedLegacyCredential(saved.profile, id, true).then((mode) => {
+          setRestoredSelection((current) => current?.id === id ? undefined : current);
+          setStorageError((current) => current === warning ? undefined : current);
+          return refreshAfterRevocation(mode);
+        }).catch(() => undefined);
+      }
+    }).finally(() => setDisconnecting(false));
   }
   return (
     <WorkspaceContext
