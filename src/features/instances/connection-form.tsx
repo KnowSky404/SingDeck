@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { LoaderCircle, ShieldCheck } from "lucide-react";
-import { createNativeClient, normalizeBearerToken, redactSecret, validateEndpoint } from "@/api/client";
+import { normalizeBearerToken, redactSecret, validateEndpoint } from "@/api/client";
 import { assertCompatible, CompatibilityError } from "@/api/state";
 import { describeError } from "@/api/errors";
 import { canRememberConnection } from "./remembered-connection";
@@ -19,8 +19,9 @@ import {
 
 export function ConnectionForm() {
   const workspace = useWorkspace();
-  const { profile, profiles, saveProfile, t } = workspace;
+  const { profile, profiles, probeProfile, saveProfile, t } = workspace;
   const native = profile.mode === "native" ? profile : profiles[0];
+  const binding = profiles.find(({ id }) => id === native.id) ?? native;
   const [endpoint, setEndpoint] = useState(native.endpoint),
     [token, setToken] = useState(""),
     [remember, setRemember] = useState(false);
@@ -59,15 +60,7 @@ export function ConnectionForm() {
     try {
       const clean = validate();
       setInvalid(false);
-      saveProfile(
-        {
-          ...native,
-          endpoint: clean,
-          tls: clean.startsWith("https:"),
-        },
-        token,
-        remember,
-      );
+      saveProfile(binding, clean, token, remember);
     } catch (error) {
       setInvalid(true);
       setMessage(error instanceof Error ? error.message : "Invalid profile.");
@@ -89,10 +82,8 @@ export function ConnectionForm() {
     setTesting(true);
     setMessage("");
     try {
-      const version = await createNativeClient(clean, token).getVersion(
-        {},
-        { signal: scope.signal },
-      );
+      const version = await probeProfile(binding, clean, token, scope.signal);
+      if (!version || scope.signal.aborted) return;
       assertCompatible(version);
       setMessage({
         version: redactSecret(version.version, normalizeBearerToken(token)),
@@ -161,7 +152,7 @@ export function ConnectionForm() {
               </FieldLabel>
               <FieldDescription id="remember-connection-description">
                 {t(
-                  "Reconnect automatically. Only enable on trusted devices and websites. Pages on this site can access the saved token.",
+                  "Reconnect automatically. Remembering this connection replaces any other remembered connection. Pages on this site can access the saved token. Only enable on trusted devices and websites.",
                 )}
               </FieldDescription>
             </FieldContent>

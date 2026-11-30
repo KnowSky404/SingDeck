@@ -516,6 +516,120 @@ test("browser completes local network quality and STUN diagnostics through the n
   await expect(page.getByText("Unavailable on this STUN server", { exact: true })).toBeVisible();
 });
 
+test("remembered native profile survives another roster profile's unchecked connection", async ({
+  page,
+  core: { secret },
+}) => {
+  test.setTimeout(60_000);
+  const endpoint = "http://127.0.0.1:19190";
+  const alpha = "Remembered native A";
+  const beta = "Temporary native B";
+  const row = (name: string) => page.getByRole("listitem").filter({
+    has: page.getByRole("heading", { name, exact: true }),
+  });
+  const token = page.getByLabel("Bearer token", { exact: true });
+  const remember = page.getByRole("switch", { name: "Remember this device", exact: true });
+  const connect = page.getByRole("button", { name: "Connect", exact: true });
+  const connected = page.getByRole("status").filter({ hasText: /^Connected$/ });
+  const current = page.getByRole("button", { name: "Current connection", exact: true });
+  const hasConfirmedSlot = () => page.evaluate(() => {
+    const key = "singdeck.remembered-connection";
+    const saved = localStorage.getItem(key);
+    return saved?.startsWith("+") === true && localStorage.getItem(`${key}.revoked.${saved.slice(1)}`) !== "1";
+  });
+
+  await page.addInitScript(() => localStorage.setItem("singdeck.default-workspace-page", "/logs"));
+  await page.goto(`${endpoint}/dashboard/`);
+  await page.getByRole("link", { name: "Manage instances", exact: true }).click();
+  // Distinct roster entries share the same authenticated fixture endpoint.
+  for (const name of [alpha, beta]) {
+    await page.getByRole("button", { name: "Add instance", exact: true }).click();
+    const editor = page.getByRole("dialog", { name: "Add instance", exact: true });
+    await editor.getByLabel("Instance name", { exact: true }).fill(name);
+    await editor.getByLabel("API endpoint", { exact: true }).fill(endpoint);
+    await editor.getByRole("button", { name: "Save instance", exact: true }).click();
+    await expect(editor).toBeHidden();
+    await expect(row(name)).toBeVisible();
+  }
+
+  await row(alpha).getByRole("button", { name: "Use instance", exact: true }).click();
+  await expect(page.getByText(`Selected instance ${alpha}`, { exact: true })).toBeVisible();
+  await expect(remember).not.toBeChecked();
+  await token.fill(secret);
+  await remember.click();
+  await connect.click();
+  await expect(connected).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Logs", exact: true })).toBeVisible();
+  await expect.poll(hasConfirmedSlot).toBe(true);
+  await expect(page.getByText("Saving this connection…")).toHaveCount(0);
+
+  await current.click();
+  await page.getByRole("menuitem", { name: beta, exact: true }).click();
+  await expect(page.getByText(`Selected instance ${beta}`, { exact: true })).toBeVisible();
+  await expect(connect).toBeEnabled();
+  // Report only the length on failure, preserving the generated credential's privacy.
+  await expect.poll(async () => (await token.inputValue()).length).toBe(0);
+  await expect(remember).not.toBeChecked();
+  await expect.poll(hasConfirmedSlot).toBe(true);
+
+  await token.fill(secret);
+  await connect.click();
+  await expect(connected).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Logs", exact: true })).toBeVisible();
+  await expect.poll(hasConfirmedSlot).toBe(true);
+  await current.click();
+  await page.getByRole("menuitem", { name: "Disconnect", exact: true }).click();
+  await expect(connect).toBeEnabled();
+  await expect.poll(hasConfirmedSlot).toBe(true);
+
+  await page.reload();
+  await expect(connected).toBeVisible();
+  await expect(page.getByText("Mock mode", { exact: true })).toHaveCount(0);
+  await current.click();
+  await page.getByRole("menuitem", { name: "Manage instances", exact: true }).click();
+  await expect(row(alpha).getByText("Connected", { exact: true })).toBeVisible();
+  await expect(row(beta).getByText("Disconnected", { exact: true })).toBeVisible();
+
+  const replacement = "http://127.0.0.1:19191";
+  let replacementRequests = 0;
+  await page.route(`${replacement}/**`, (route) => {
+    replacementRequests++;
+    return route.abort();
+  });
+  await row(alpha).getByRole("button", { name: `Manage ${alpha}`, exact: true }).click();
+  await page.getByRole("menuitem", { name: "Edit instance", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Edit instance", exact: true });
+  await editor.getByLabel("API endpoint", { exact: true }).fill(replacement);
+  const save = editor.getByRole("button", { name: "Save instance", exact: true });
+  const restoreWrites = await page.evaluateHandle(() => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === "singdeck.profiles.v1") throw new DOMException("Quota exceeded", "QuotaExceededError");
+      setItem.call(this, key, value);
+    };
+    return () => { Storage.prototype.setItem = setItem; };
+  });
+  try {
+    await save.click();
+    await expect(editor.getByText(/Could not save instance settings/)).toBeVisible();
+    await expect.poll(hasConfirmedSlot).toBe(true);
+  } finally {
+    await restoreWrites.evaluate((restore) => restore());
+    await restoreWrites.dispose();
+  }
+  await save.click();
+  await expect(editor).toBeHidden();
+  await expect(row(alpha).getByText("Disconnected", { exact: true })).toBeVisible();
+  await expect.poll(hasConfirmedSlot).toBe(false);
+
+  await page.reload();
+  await row(alpha).getByRole("button", { name: "Use instance", exact: true }).click();
+  await expect(page.getByLabel("API endpoint", { exact: true })).toHaveValue(replacement);
+  await expect(connect).toBeEnabled();
+  await expect.poll(async () => (await token.inputValue()).length).toBe(0);
+  expect(replacementRequests).toBe(0);
+});
+
 test("browser uses the official native service through CORS and built-in dashboard hosting", async ({
   page,
   context,
@@ -1314,6 +1428,10 @@ test("browser uses the official native service through CORS and built-in dashboa
     ).toBeEnabled();
     await expect(tokenInput).toHaveValue("");
 
+    const optedOut = await context.newPage();
+    await optedOut.goto(logsUrl);
+    const optOutConnect = optedOut.getByRole("button", { name: "Connect", exact: true });
+    await expect(optOutConnect).toBeEnabled();
     await reopened
       .getByRole("switch", { name: "Remember this device" })
       .click();
@@ -1325,6 +1443,39 @@ test("browser uses the official native service through CORS and built-in dashboa
       reopened.getByRole("heading", { name: "Logs", exact: true }),
     ).toBeVisible();
     await expect(reopened.getByText("Saving this connection…")).toHaveCount(0);
+
+    const validSelection = () => optedOut.evaluate((key) => {
+      const value = localStorage.getItem(key);
+      return value?.startsWith("+") && localStorage.getItem(`${key}.revoked.${value.slice(1)}`) !== "1"
+        ? value
+        : null;
+    }, markerKey);
+    await expect.poll(validSelection).not.toBeNull();
+    const originalSelection = await validSelection();
+    await optedOut.evaluate(() => {
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      AbortSignal.timeout = (delay) => timeout(delay === 3000 ? 60_000 : delay);
+    });
+    const pendingClaim = await holdConnectionLock(reopened, markerKey);
+    const claimQueued = () => optedOut.evaluate(async (key) => {
+      const { pending } = await navigator.locks.query();
+      return pending?.some((lock) => lock.name === key) ?? false;
+    }, markerKey);
+    try {
+      await optedOut.getByLabel("Bearer token", { exact: true }).fill(secret);
+      await optOutConnect.click();
+      const cancelOptOut = optedOut.getByRole("button", { name: "Cancel connection" });
+      await expect(cancelOptOut).toBeVisible();
+      await expect.poll(claimQueued).toBe(true);
+      await cancelOptOut.click();
+      await expect.poll(claimQueued).toBe(false);
+    } finally {
+      await pendingClaim.evaluate((release) => release());
+      await pendingClaim.dispose();
+    }
+    await expect(optOutConnect).toBeEnabled();
+    expect(await validSelection()).toBe(originalSelection);
+    await optedOut.close();
 
     const canceling = await context.newPage();
     await canceling.addInitScript(() => {
@@ -1348,42 +1499,39 @@ test("browser uses the official native service through CORS and built-in dashboa
     await canceling.close();
 
     await reopened.evaluate((key) => localStorage.removeItem(key), markerKey);
-    const optedOut = await context.newPage();
-    await optedOut.goto(logsUrl);
-    await optedOut.evaluate(() => {
+    const lateOptOut = await context.newPage();
+    await lateOptOut.goto(logsUrl);
+    await lateOptOut.evaluate(() => {
       const timeout = AbortSignal.timeout.bind(AbortSignal);
       AbortSignal.timeout = (delay) => timeout(delay === 3000 ? 60_000 : delay);
     });
-    const pendingClaim = await holdConnectionLock(reopened, markerKey);
-    const claimQueued = () =>
-      optedOut.evaluate(async (key) => {
-        const { pending } = await navigator.locks.query();
-        return pending?.some((lock) => lock.name === key) ?? false;
-      }, markerKey);
-    await optedOut.route(versionRpc, () => {});
-    await optedOut.getByLabel("Bearer token", { exact: true }).fill(secret);
-    await optedOut
-      .getByRole("button", { name: "Connect", exact: true })
-      .click();
-    const cancelOptOut = optedOut.getByRole("button", {
-      name: "Cancel connection",
-    });
-    await expect(cancelOptOut).toBeVisible();
-    await expect.poll(claimQueued).toBe(true);
-    await reopened.evaluate(
-      ([key, value]) => localStorage.setItem(key, value),
-      [markerKey, replacement],
-    );
-    await cancelOptOut.click();
-    await expect.poll(claimQueued).toBe(false);
-    await pendingClaim.evaluate((release) => release());
-    await pendingClaim.dispose();
-    expect(
-      await optedOut.evaluate(
-        (key) => navigator.locks.request(key, () => localStorage.getItem(key)),
-        markerKey,
-      ),
-    ).toBe(replacement);
+    const lateClaim = await holdConnectionLock(reopened, markerKey);
+    const lateClaimQueued = () => lateOptOut.evaluate(async (key) => {
+      const { pending } = await navigator.locks.query();
+      return pending?.some((lock) => lock.name === key) ?? false;
+    }, markerKey);
+    try {
+      await lateOptOut.route(versionRpc, () => {});
+      await lateOptOut.getByLabel("Bearer token", { exact: true }).fill(secret);
+      await lateOptOut.getByRole("button", { name: "Connect", exact: true }).click();
+      const cancelLateOptOut = lateOptOut.getByRole("button", { name: "Cancel connection" });
+      await expect(cancelLateOptOut).toBeVisible();
+      await expect.poll(lateClaimQueued).toBe(true);
+      await reopened.evaluate(
+        ([key, value]) => localStorage.setItem(key, value),
+        [markerKey, replacement],
+      );
+      await cancelLateOptOut.click();
+      await expect.poll(lateClaimQueued).toBe(false);
+    } finally {
+      await lateClaim.evaluate((release) => release());
+      await lateClaim.dispose();
+    }
+    expect(await lateOptOut.evaluate(
+      (key) => navigator.locks.request(key, () => localStorage.getItem(key)),
+      markerKey,
+    )).toBe(replacement);
+    await lateOptOut.close();
   } finally {
     for (const tab of context.pages()) {
       await tab

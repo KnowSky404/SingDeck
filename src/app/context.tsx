@@ -1,14 +1,16 @@
 import { createContext, useContext } from "react";
 import type { InstanceSession } from "@/api/session";
 import type { Snapshot } from "@/api/state";
-import type { Profile } from "@/features/instances/profiles";
+import type { Profile, ProfileDetails } from "@/features/instances/profiles";
 import type { Translate } from "@/lib/i18n";
+import type { Version } from "@/proto/daemon/started_service_pb";
 import type { DisplayPreferences } from "./display-preferences";
 import type { DefaultWorkspacePage } from "./default-workspace-page";
 
 export interface Workspace extends DisplayPreferences {
   profile: Profile;
   profiles: Profile[];
+  defaultInstanceId: string;
   session: InstanceSession;
   snapshot: Snapshot;
   setTheme: (theme: DisplayPreferences["theme"]) => void;
@@ -20,7 +22,14 @@ export interface Workspace extends DisplayPreferences {
   setDefaultWorkspacePage: (page: DefaultWorkspacePage) => void;
   t: Translate;
   selectProfile: (id: string) => void;
-  saveProfile: (profile: Profile, token: string, remember: boolean) => void;
+  saveInstance: (details: ProfileDetails, id?: string) => Promise<string>;
+  removeInstance: (id: string) => Promise<void>;
+  setInstanceFavorite: (id: string, favorite: boolean) => Promise<void>;
+  moveInstance: (id: string, direction: -1 | 1) => Promise<void>;
+  setDefaultInstance: (id: string) => Promise<void>;
+  saveProfile: (binding: Profile, endpoint: string, token: string, remember: boolean) => void;
+  probeProfile: (binding: Profile, endpoint: string, token: string, signal: AbortSignal) => Promise<Version | undefined>;
+  connectionFormRevision: number;
   connect: () => void;
   disconnect: () => void;
   forgetSavedConnection: () => void;

@@ -69,6 +69,7 @@ const SettingsPage = lazy(() => import("@/features/settings/page"));
 const USBIPStatus = lazy(() => import("@/features/settings/usbip"));
 const VPNStatus = lazy(() => import("@/features/settings/vpn"));
 const Notifications = lazy(() => import("@/features/notifications/page"));
+const InstancesPage = lazy(() => import("@/features/instances/page"));
 const links = [
   {
     path: "/",
@@ -489,7 +490,9 @@ export default function App() {
             ? RuntimeMonitor
             : path === "/settings/usbip"
               ? USBIPStatus
-              : null;
+              : path === "/instances"
+                ? InstancesPage
+                : null;
   const partial = Object.entries(snapshot.streamErrors).filter(
     ([channel, error]) => channel !== "status" && error,
   );
@@ -500,7 +503,19 @@ export default function App() {
       </main>
     );
   }
-  if (!snapshot.loaded.status) return <EntryPage />;
+  if (!snapshot.loaded.status) {
+    return (
+      <EntryPage>
+        {path === "/instances" && (
+          <AppErrorBoundary>
+            <Suspense fallback={<p role="status">{t("Loading page")}</p>}>
+              <InstancesPage />
+            </Suspense>
+          </AppErrorBoundary>
+        )}
+      </EntryPage>
+    );
+  }
   return (
     <div className={cn("app-shell", collapsed && "sidebar-collapsed")}>
       <a

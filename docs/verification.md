@@ -105,6 +105,12 @@ A local comparison used production builds on loopback with Chromium 159.0.8154.6
 | Desktop 1280 × 720 | 4,652 → 722 ms | 3,045 → 294 ms |
 | Emulated mobile 320 × 700 | 4,209 → 679 ms | 4,036 → 283 ms |
 
+## Phase 3 — Single-active instance roster
+
+The synthetic Chromium suite uses one origin and two browser tabs to verify that Forget targets the selection current when the lock is acquired. A delayed Remember operation cannot commit after the instance endpoint changes away and back. A stale Connect or Test connection refreshes the saved address and clears the private draft before an RPC starts. Retry on a restored workspace also rechecks the current saved binding. When an endpoint cannot be written to browser storage, unrelated persisted edits leave the temporary connection and its current stream in place. Changing the active binding ends that session. These tests use an emulated 320px mobile viewport and a desktop viewport. [Roster browser tests](../e2e/instances.spec.ts) · [Profile and storage tests](../tests/profiles.test.ts)
+
+The official sing-box 1.14.0 loopback browser suite exercises the built-in dashboard and the existing single remembered connection slot. Switching to a second roster entry without opting in preserves the independently scoped remembered connection. The slot remains usable on a fresh visit. A denied roster edit preserves the saved binding, and a successful endpoint edit prevents the previous record from restoring. [Native browser tests](../e2e/native.spec.ts)
+
 ## Phase 4 — Taildrop inbox and download
 
 An official sing-box 1.14.0/API 4 Linux fixture ran in a loopback-only network namespace. Its named Tailscale endpoint stayed in `NeedsLogin` with zero peers while the authenticated HTTP gRPC-Web inbox stream reported one preseeded completed file. The reported name, size and modification time matched the file.

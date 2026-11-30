@@ -107,6 +107,8 @@ Server CORS allows POST/GET/OPTIONS and Content-Type, Authorization, X-Grpc-Web,
 
 Built-in static hosting is `/dashboard/`; a populated user directory disables upstream auto-download. Vite relative assets and hash routing preserve refresh/navigation on `/dashboard/` and arbitrary independent static paths.
 
+The instance roster leaves the native API and its validation unchanged. Only the active instance opens the monitoring streams. An instance switch cancels the previous session and opens the selected instance's connection form. The roster stores an endpoint binding revision separately from the existing encrypted credential slot. It is browser state and is never sent to the core. A stale endpoint binding prevents the old form or remembered request from dispatching. Only supported browsers with storage locking and encryption can remember a connection.
+
 ## Licensing and generation
 
 Vendored proto is unmodified GPL-3.0-or-later, copyright nekohasekai / SagerNet; original notice in `proto/LICENSE.sing-box`. Generated code derives from it. Repository's existing AGPL-3.0 is preserved; GPLv3 section 13 permits combination with AGPLv3 under AGPL terms for the combined work. Distribute corresponding source, notices and both license texts. Official dashboard is also GPL-3.0-or-later: consulted for protocol only, no components/styles copied. Bun runs local Buf and protoc-gen-es pinned in bun.lock; `bun run proto:generate` needs no remote generator.

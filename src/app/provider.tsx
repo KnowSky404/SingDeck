@@ -13,12 +13,20 @@ import { InstanceSession } from "@/api/session";
 import { createMockClient, MockControl } from "@/mocks/client";
 import {
   loadProfiles,
+  readStoredProfiles,
   saveProfiles,
+  defaultProfile,
   mockProfile,
+  PROFILE_LIMIT,
+  sameProfileBinding,
+  updateProfileDetails,
+  withProfileEndpoint,
   type Profile,
+  type ProfileDetails,
 } from "@/features/instances/profiles";
 import {
   claimRememberedConnection,
+  discardUncommittedConnection,
   finishForgettingConnection,
   getRememberedSelection,
   hasUnfinishedRevocation,
@@ -27,8 +35,11 @@ import {
   rememberConnection,
   restoreConnection,
   revokeConfirmedRestore,
+  revokeCurrentRememberedConnection,
+  revokeProfileConnection,
   revokeRememberedConnection,
   startRememberedConnection,
+  withProfileStorageLock,
   type RememberedSelection,
 } from "@/features/instances/remembered-connection";
 import { WorkspaceContext } from "./context";
@@ -61,12 +72,60 @@ const forgetError =
   "Could not forget the saved connection. Clear this site’s data in your browser.";
 const storageUnknown =
   "Browser storage could not be checked. A previously saved connection may still reconnect. Clear this site’s data to remove it.";
+const instanceStorageError = "Could not save instance settings. Check your browser’s site data settings.";
+const instanceCredentialError = "Could not update the saved connection. Check your browser’s site data settings and try again.";
+const memoryOnlySettings = "Browser storage is unavailable. Settings are kept only until this page closes.";
+const missingInstance = "This instance is no longer available.";
+const staleConnection = "The instance endpoint changed. Check the address and enter your Bearer token again.";
+const defaultInstanceKey = "singdeck.default-instance.v1";
+
+type ManualConnection = { binding: Profile; memoryOnly: boolean; authority: AbortSignal };
+type RememberedConnectionStart = { rememberedId: string };
+type TemporaryEndpoint = { binding: Profile; endpoint: string };
+
+function readDefaultInstance() {
+  try {
+    return localStorage.getItem(defaultInstanceKey);
+  } catch {
+    return null;
+  }
+}
+
+function resolveDefaultInstance(profiles: Profile[], preference: string | null) {
+  return profiles.find(({ id }) => id === preference)?.id ?? profiles[0].id;
+}
+
+function newInstanceId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function latestRoster() {
+  try {
+    const stored = readStoredProfiles();
+    return stored.length ? stored : [defaultProfile];
+  } catch {
+    throw new Error(instanceStorageError);
+  }
+}
 
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [profiles, setProfiles] = useState(loadProfiles);
-  const [activeId, setActiveId] = useState(profiles[0].id);
+  const [defaultPreference, setDefaultPreference] = useState(readDefaultInstance);
+  const defaultInstanceId = resolveDefaultInstance(profiles, defaultPreference);
+  const [activeId, setActiveId] = useState(defaultInstanceId);
+  const roster = useRef(profiles);
+  const selected = useRef(activeId);
+  const [temporaryEndpoint, setTemporaryEndpoint] = useState<TemporaryEndpoint>();
+  const updateRoster = useCallback((next: Profile[]) => {
+    roster.current = next;
+    setProfiles(next);
+  }, []);
+  const selectInstance = useCallback((id: string) => {
+    selected.current = id;
+    setActiveId(id);
+  }, []);
   const [tokens, setTokens] = useState<Record<string, string>>({});
-  const [shouldConnect, setShouldConnect] = useState<boolean | string>(false);
+  const [shouldConnect, setShouldConnect] = useState<false | number | RememberedConnectionStart | ManualConnection>(false);
   const [restoringSelection, setRestoringSelection] = useState(
     getRememberedSelection,
   );
@@ -76,6 +135,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const restoredId = restoredSelection?.id;
   const [disconnecting, setDisconnecting] = useState(false);
   const [remembering, setRemembering] = useState(false);
+  const [preparingConnection, setPreparingConnection] = useState(false);
   const restoreAttempt = useRef<{ scope: AbortController; committed: boolean }>(
     null,
   );
@@ -83,6 +143,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const savedConnection = useRef<{
     id: string;
     profile: Profile;
+    claimedHere?: boolean;
     restored?: boolean;
     pending?: {
       claim: Promise<boolean>;
@@ -91,6 +152,38 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     };
   }>(null);
   const [storageError, setStorageError] = useState<string>();
+  const [connectionFormRevision, setConnectionFormRevision] = useState(0);
+  const refreshStaleConnection = useCallback((next: Profile[], id: string) => {
+    connectionClaim.current?.abort();
+    const saved = savedConnection.current;
+    saved?.pending?.controller.abort();
+    if (saved?.claimedHere) void discardUncommittedConnection(saved.id).catch(() => undefined);
+    savedConnection.current = null;
+    setPreparingConnection(false);
+    setRemembering(false);
+    setShouldConnect(false);
+    setTokens({});
+    setTemporaryEndpoint(undefined);
+    setRestoredSelection(getRememberedSelection() ?? undefined);
+    const preference = readDefaultInstance();
+    setDefaultPreference(preference);
+    updateRoster(next);
+    selectInstance(next.some((entry) => entry.id === id) ? id : resolveDefaultInstance(next, preference));
+    setConnectionFormRevision((current) => current + 1);
+    setStorageError(staleConnection);
+  }, [selectInstance, updateRoster]);
+  const admitBinding = useCallback((binding: Profile, memoryOnly: boolean) => {
+    let latest: Profile[];
+    try {
+      latest = latestRoster();
+    } catch (error) {
+      if (!memoryOnly) throw error;
+      latest = roster.current;
+    }
+    if (sameProfileBinding(latest.find(({ id }) => id === binding.id), binding)) return true;
+    refreshStaleConnection(latest, binding.id);
+    return false;
+  }, [refreshStaleConnection]);
   const [displayPreferences, setDisplayPreferences] = useState<DisplayPreferences & {
     savedOverviewLayout?: SavedOverviewLayout;
     overviewLayoutMode: "saved" | "unsaved" | "temporary";
@@ -152,44 +245,79 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setDefaultWorkspacePageState(page);
   }
   const [mockControl] = useState(() => new MockControl());
-  const profile =
+  const canonical =
     activeId === "demo"
       ? mockProfile
-      : (profiles.find((p) => p.id === activeId) ?? profiles[0]);
+      : (profiles.find((p) => p.id === activeId) ?? profiles.find((p) => p.id === defaultInstanceId)!);
+  const effectiveTemporaryEndpoint = temporaryEndpoint && sameProfileBinding(temporaryEndpoint.binding, canonical)
+    ? temporaryEndpoint.endpoint : undefined;
+  const profile = useMemo(() => effectiveTemporaryEndpoint === undefined ? canonical : {
+    ...canonical,
+    endpoint: effectiveTemporaryEndpoint,
+    tls: effectiveTemporaryEndpoint.startsWith("https:"),
+    apiVersion: undefined,
+    coreVersion: undefined,
+    lastConnected: undefined,
+  }, [canonical, effectiveTemporaryEndpoint]);
+  const { id: profileId, mode, endpoint, endpointRevision, tls, preferences: { autoReconnect, intervalMs, windowSeconds } } = profile;
   const token = tokens[profile.id] ?? "";
   const session = useMemo(
     () =>
       new InstanceSession(
-        profile.mode === "mock"
+        mode === "mock"
           ? createMockClient(mockControl)
-          : createNativeClient(profile.endpoint, token),
-        profile,
+          : createNativeClient(endpoint, token),
+        { ...defaultProfile, id: profileId, mode, endpoint, endpointRevision, tls, preferences: { autoReconnect, intervalMs, windowSeconds } },
         token,
       ),
-    [profile, token, mockControl],
+    [profileId, mode, endpoint, endpointRevision, tls, autoReconnect, intervalMs, windowSeconds, token, mockControl],
   );
+  const activeSession = useRef(session);
+  useLayoutEffect(() => { activeSession.current = session; }, [session]);
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
   useEffect(() => {
     if (!shouldConnect) return session.disconnect;
-    if (shouldConnect === true) {
+    if (typeof shouldConnect === "number") {
       session.connect();
       return session.disconnect;
     }
+    if ("binding" in shouldConnect) {
+      const scope = new AbortController();
+      const authority = AbortSignal.any([scope.signal, shouldConnect.authority]);
+      const start = (signal: AbortSignal) => {
+        signal.throwIfAborted();
+        if (!admitBinding(shouldConnect.binding, shouldConnect.memoryOnly)) return;
+        session.connect();
+        setPreparingConnection(false);
+      };
+      void withProfileStorageLock(start, authority).catch(() => {
+        if (authority.aborted) return;
+        setPreparingConnection(false);
+        setShouldConnect(false);
+        setTokens({});
+        setStorageError(instanceStorageError);
+      });
+      return () => {
+        scope.abort();
+        session.disconnect();
+      };
+    }
     const saved = savedConnection.current;
-    if (saved?.id !== shouldConnect) return session.disconnect;
+    if (saved?.id !== shouldConnect.rememberedId) return session.disconnect;
 
     const scope = new AbortController();
     const cancelRestore = () => {
       if (scope.signal.aborted || savedConnection.current !== saved) return;
       savedConnection.current = null;
       setRestoringSelection(null);
+      setPreparingConnection(false);
       setShouldConnect(false);
       setTokens({});
       const latest = loadProfiles();
-      setProfiles(latest);
-      setActiveId(latest[0].id);
-      const selection = getRememberedSelection();
-      setRestoredSelection(selection?.id === saved.id ? selection : undefined);
+      updateRoster(latest);
+      selectInstance(latest.find(({ id }) => id === saved.profile.id)?.id ?? resolveDefaultInstance(latest, readDefaultInstance()));
+      setRestoredSelection(getRememberedSelection() ?? undefined);
+      setConnectionFormRevision((current) => current + 1);
       setStorageError(restoreError);
     };
     void startRememberedConnection(
@@ -200,6 +328,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           saved.restored = false;
           session.connect();
           setRestoringSelection(null);
+          setPreparingConnection(false);
         }
       },
       scope.signal,
@@ -210,7 +339,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       scope.abort();
       session.disconnect();
     };
-  }, [session, shouldConnect]);
+  }, [session, shouldConnect, updateRoster, selectInstance, admitBinding]);
   useEffect(() => {
     const revoked = hasUnfinishedRevocation();
     void finishForgettingConnection().catch(() => {
@@ -242,16 +371,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           restored: true,
         };
         setRestoredSelection({ id: saved.id, confirmed: true });
-        setActiveId(saved.profile.id);
+        selectInstance(saved.profile.id);
         setTokens({ [saved.profile.id]: saved.token });
-        setShouldConnect(saved.id);
+        setShouldConnect({ rememberedId: saved.id });
       })
       .catch(() => {
         if (scope.signal.aborted) return;
         const latest = loadProfiles();
         setRestoringSelection(null);
-        setProfiles(latest);
-        setActiveId(latest[0].id);
+        updateRoster(latest);
+        selectInstance(resolveDefaultInstance(latest, readDefaultInstance()));
         setRestoredSelection({
           id: restoringSelection.id,
           confirmed: restoringSelection.confirmed || attempt.committed,
@@ -262,10 +391,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         if (!scope.signal.aborted && !starting) setRestoringSelection(null);
       });
     return () => scope.abort();
-  }, [profiles, restoringSelection]);
+  }, [profiles, restoringSelection, updateRoster, selectInstance]);
   useLayoutEffect(() => {
     const saved = savedConnection.current;
-    if (!saved || saved.profile !== profile) return;
+    if (!saved || !sameProfileBinding(saved.profile, profile)) return;
     if (snapshot.authenticationFailed) {
       saved.pending?.controller.abort();
       const revoked = markConnectionRevoked(saved.id);
@@ -346,58 +475,192 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, [theme]);
   useEffect(() => {
     const version = snapshot.version;
-    if (snapshot.phase !== "connected" || !version || profile.mode !== "native")
+    if (snapshot.phase !== "connected" || !version || mode !== "native" || effectiveTemporaryEndpoint !== undefined ||
+      selected.current !== profileId || activeSession.current !== session)
       return;
-    try {
-      const saved = loadProfiles();
-      if (
-        !saved.some(
-          (p) => p.id === profile.id && p.endpoint === profile.endpoint,
-        )
-      )
-        return;
-      saveProfiles(
-        saved.map((p) =>
-          p.id === profile.id
-            ? {
-                ...p,
-                apiVersion: version.apiVersion,
-                lastConnected: Date.now(),
-              }
-            : p,
-        ),
-      );
-    } catch {
+    const coreVersion = session.redactText(version.version) === version.version ? version.version : undefined;
+    const metadata = { apiVersion: version.apiVersion, coreVersion, lastConnected: Date.now() };
+    const binding = { id: profileId, endpoint, endpointRevision };
+    const recordMetadata = (list: Profile[]) => list.map((entry) =>
+      sameProfileBinding(entry, binding) ? { ...entry, ...metadata } : entry);
+    updateRoster(recordMetadata(roster.current));
+    const scope = new AbortController();
+    void withProfileStorageLock((signal) => {
+      signal.throwIfAborted();
+      if (selected.current !== profileId || activeSession.current !== session) return;
+      const saved = readStoredProfiles();
+      if (saved.some((entry) => sameProfileBinding(entry, binding)))
+        saveProfiles(recordMetadata(saved));
+    }, scope.signal).catch(() => {
       /* The Settings save path reports storage failure; live connection remains usable. */
-    }
-  }, [snapshot.phase, snapshot.version, profile]);
+    });
+    return () => scope.abort();
+  }, [snapshot.phase, snapshot.version, mode, effectiveTemporaryEndpoint, profileId, endpoint, endpointRevision, session, updateRoster]);
   function stopPreparingConnection() {
     connectionClaim.current?.abort();
+    connectionClaim.current = null;
     restoreAttempt.current?.scope.abort();
+    setPreparingConnection(false);
     setRestoringSelection(null);
   }
-  function saveProfile(profile: Profile, token: string, remember: boolean) {
+  function ownedRememberedId(profileId: string, endpoint?: string) {
+    const saved = savedConnection.current;
+    return saved?.profile.id === profileId && (endpoint === undefined || saved.profile.endpoint === endpoint)
+      ? saved.id
+      : undefined;
+  }
+  function switchInstance(id: string) {
+    stopPreparingConnection();
+    const saved = savedConnection.current;
+    saved?.pending?.controller.abort();
+    if (saved?.claimedHere)
+      void discardUncommittedConnection(saved.id).then((discarded) => {
+        if (discarded) clearRevokedSelection(saved.id);
+      }).catch(() => {
+        // Leave the selection alone when IndexedDB cannot prove it was abandoned.
+      });
+    savedConnection.current = null;
+    setRemembering(false);
+    activeSession.current.disconnect();
+    mockControl.reset();
+    setTokens({});
+    setTemporaryEndpoint(undefined);
+    selectInstance(id);
+    setShouldConnect(id === "demo" ? 1 : false);
+  }
+  function requireInstance(id: string, entries = roster.current) {
+    const instance = entries.find((entry) => entry.id === id);
+    if (!instance) throw new Error(missingInstance);
+    return instance;
+  }
+  function editRoster<T>(update: (previous: Profile[], signal: AbortSignal) => T | Promise<T>) {
+    return withProfileStorageLock((signal) => {
+      signal.throwIfAborted();
+      return update(latestRoster(), signal);
+    }).catch((error: unknown) => {
+      if (error instanceof DOMException) throw new Error(instanceStorageError);
+      throw error;
+    });
+  }
+  function storeRoster(next: Profile[], previous: Profile[]) {
+    try {
+      let preference = localStorage.getItem(defaultInstanceKey);
+      const effectiveDefault = resolveDefaultInstance(previous, preference);
+      if (next[0].id !== effectiveDefault && next.some(({ id }) => id === effectiveDefault) && preference !== effectiveDefault) {
+        localStorage.setItem(defaultInstanceKey, effectiveDefault);
+        preference = effectiveDefault;
+      }
+      saveProfiles(next);
+      return preference;
+    } catch {
+      throw new Error(instanceStorageError);
+    }
+  }
+  function publishRoster(next: Profile[], preference: string | null) {
+    const active = roster.current.find((entry) => entry.id === selected.current);
+    const changed = next.find((entry) => entry.id === selected.current);
+    if (active && !sameProfileBinding(active, changed))
+      switchInstance(changed?.id ?? resolveDefaultInstance(next, preference));
+    setDefaultPreference(preference);
+    updateRoster(next);
+  }
+  function clearRevokedSelection(revokedId?: string) {
+    if (!revokedId) return;
+    setRestoredSelection((current) => current?.id === revokedId ? undefined : current);
+    void finishForgettingConnection().catch(() => {
+      if (hasUnfinishedRevocation()) setStorageError((current) => current ?? forgetError);
+    });
+  }
+  async function storeBoundRoster(
+    profile: Profile, next: Profile[], previous: Profile[], signal: AbortSignal, nextEndpoint?: string,
+  ) {
+    let preference: string | null = null;
+    try {
+      const revokedId = await revokeProfileConnection(profile.id, {
+        ownedId: ownedRememberedId(profile.id, profile.endpoint), endpoint: profile.endpoint, nextEndpoint,
+      }, signal, () => {
+        preference = storeRoster(next, previous);
+        return () => saveProfiles(previous);
+      });
+      clearRevokedSelection(revokedId);
+      return preference;
+    } catch (error) {
+      if (error instanceof Error && error.message === instanceStorageError) throw error;
+      // eslint-disable-next-line preserve-caught-error -- Keep storage exception details inside the provider.
+      throw new Error(instanceCredentialError);
+    }
+  }
+  function saveInstance(details: ProfileDetails, id?: string) {
+    const expected = id === undefined ? undefined : requireInstance(id);
+    return editRoster(async (previous, signal) => {
+      if (id === undefined && previous.length >= PROFILE_LIMIT)
+        throw new Error("You can save up to 20 instances.");
+      const before = id === undefined ? { ...defaultProfile, id: newInstanceId() } : requireInstance(id, previous);
+      if (expected && !sameProfileBinding(expected, before)) throw new Error(missingInstance);
+      const instance = updateProfileDetails(before, details);
+      const next = id === undefined ? [...previous, instance] : previous.map((entry) => entry.id === id ? instance : entry);
+      const preference = expected && !sameProfileBinding(before, instance)
+        ? await storeBoundRoster(before, next, previous, signal, instance.endpoint)
+        : storeRoster(next, previous);
+      publishRoster(next, preference);
+      return instance.id;
+    });
+  }
+  function removeInstance(id: string) {
+    const expected = requireInstance(id);
+    return editRoster(async (previous, signal) => {
+      const before = requireInstance(id, previous);
+      if (!sameProfileBinding(expected, before)) throw new Error(missingInstance);
+      const next = previous.filter((entry) => entry.id !== id);
+      if (!next.length) next.push({ ...defaultProfile, id: newInstanceId() });
+      publishRoster(next, await storeBoundRoster(before, next, previous, signal));
+    });
+  }
+  function setInstanceFavorite(id: string, favorite: boolean) {
+    return editRoster((previous) => {
+      requireInstance(id, previous);
+      const next = previous.map((entry) => entry.id === id ? { ...entry, favorite } : entry);
+      publishRoster(next, storeRoster(next, previous));
+    });
+  }
+  function moveInstance(id: string, direction: -1 | 1) {
+    return editRoster((previous) => {
+      requireInstance(id, previous);
+      const next = [...previous];
+      const index = next.findIndex((entry) => entry.id === id);
+      const target = index + direction;
+      if (target < 0 || target >= next.length) return;
+      [next[index], next[target]] = [next[target], next[index]];
+      publishRoster(next, storeRoster(next, previous));
+    });
+  }
+  function setDefaultInstance(id: string) {
+    return editRoster((previous) => {
+      requireInstance(id, previous);
+      localStorage.setItem(defaultInstanceKey, id);
+      publishRoster(previous, id);
+    });
+  }
+  async function probeProfile(binding: Profile, endpoint: string, token: string, signal: AbortSignal) {
+    const probe = await withProfileStorageLock((lockSignal) => {
+      lockSignal.throwIfAborted();
+      if (!admitBinding(binding, true)) return;
+      // Keep only dispatch under the roster lock. The RPC owns its own cancellation scope.
+      return { response: createNativeClient(endpoint, token).getVersion({}, { signal }) };
+    }, signal);
+    return probe?.response;
+  }
+  function saveProfile(binding: Profile, requestedEndpoint: string, token: string, remember: boolean) {
     const previousSelection = getRememberedSelection() ?? undefined;
     const previousId = previousSelection?.id;
-    if (previousId && !remember) markConnectionRevoked(previousId);
+    const ownedId = ownedRememberedId(binding.id);
     stopPreparingConnection();
     setRestoredSelection(previousSelection);
     savedConnection.current?.pending?.controller.abort();
     savedConnection.current = null;
     setRemembering(false);
-    const next = profiles.some((p) => p.id === profile.id)
-      ? profiles.map((p) => (p.id === profile.id ? profile : p))
-      : [...profiles, profile];
-    let id: string | undefined;
-    try {
-      saveProfiles(next);
-      setStorageError(undefined);
-      if (remember) id = crypto.randomUUID();
-    } catch {
-      setStorageError(
-        "Browser storage is unavailable. Settings are kept only until this page closes.",
-      );
-    }
+    const controller = new AbortController();
+    connectionClaim.current = controller;
     const finishCleanup = () => {
       void finishForgettingConnection()
         .then(() => {
@@ -408,66 +671,117 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           }
         })
         .catch(() => {
-          if (hasUnfinishedRevocation())
+          if (!controller.signal.aborted && hasUnfinishedRevocation())
             setStorageError((error) => error ?? forgetError);
         });
     };
-    const controller = new AbortController();
-    connectionClaim.current = controller;
-    const claim = claimRememberedConnection(id, controller.signal)
-      .then(
-        (needsCleanup) => {
-          setRestoredSelection((current) =>
-            current?.id === previousId ? undefined : current,
-          );
+    async function prepareConnection(signal: AbortSignal, storageWarning?: string) {
+      signal.throwIfAborted();
+      let previous: Profile[];
+      try {
+        previous = latestRoster();
+      } catch (error) {
+        if (!storageWarning) throw error;
+        previous = roster.current;
+      }
+      const latest = previous.find((entry) => entry.id === binding.id);
+      if (!latest || !sameProfileBinding(latest, binding)) {
+        refreshStaleConnection(previous, binding.id);
+        return;
+      }
+      const profile = withProfileEndpoint(latest, requestedEndpoint);
+      const endpointChanged = profile.endpoint !== latest.endpoint;
+      const next = previous.map((entry) => entry.id === profile.id ? profile : entry);
+      if (!storageWarning) {
+        if (endpointChanged) {
+          setDefaultPreference(await storeBoundRoster(latest, next, previous, signal, profile.endpoint));
+        } else {
+          if (!remember && previousId) {
+            try {
+              clearRevokedSelection(await revokeProfileConnection(profile.id, { expectedId: previousId, ownedId }, signal));
+            } catch {
+              throw new Error(revokeError);
+            }
+          }
+          signal.throwIfAborted();
+          setDefaultPreference(storeRoster(next, previous));
+        }
+      }
+      signal.throwIfAborted();
+      setStorageError(storageWarning);
+      setTemporaryEndpoint(storageWarning && endpointChanged ? { binding: latest, endpoint: profile.endpoint } : undefined);
+      const id = !storageWarning && remember ? crypto.randomUUID() : undefined;
+      if (id) {
+        const claim = claimRememberedConnection(id, controller.signal, profile).then((needsCleanup) => {
+          if (!controller.signal.aborted)
+            setRestoredSelection((current) => current?.id === previousId ? undefined : current);
           if (needsCleanup) finishCleanup();
           return true;
-        },
-        () => {
-          const needsCleanup = hasUnfinishedRevocation();
-          if (needsCleanup) finishCleanup();
+        }, () => {
+          const unfinished = hasUnfinishedRevocation();
+          if (unfinished) finishCleanup();
           if (controller.signal.aborted) return false;
-          if (needsCleanup === undefined) setStorageError(storageUnknown);
+          if (unfinished === undefined) setStorageError(storageUnknown);
           else if (getRememberedSelection()) setStorageError(revokeError);
-          else if (id) setStorageError(rememberError);
-          else if (previousId || needsCleanup) setStorageError(forgetError);
+          else setStorageError(rememberError);
           return false;
-        },
-      )
-      .finally(() => {
-        if (connectionClaim.current === controller)
-          connectionClaim.current = null;
+        });
+        savedConnection.current = { id, profile, claimedHere: true, pending: { claim, controller, started: false } };
+        setRemembering(true);
+      } else {
+        if (hasUnfinishedRevocation()) finishCleanup();
+      }
+      updateRoster(storageWarning ? previous : next);
+      setTokens({ [profile.id]: token });
+      selectInstance(profile.id);
+      setShouldConnect({
+        binding: storageWarning ? latest : profile,
+        memoryOnly: Boolean(storageWarning),
+        authority: controller.signal,
       });
-    if (id) {
-      savedConnection.current = {
-        id,
-        profile,
-        pending: { claim, controller, started: false },
-      };
-      setRemembering(true);
     }
-    setProfiles(next);
-    setTokens({ [profile.id]: token });
-    setActiveId(profile.id);
-    setShouldConnect(true);
+    function onPrepareFailure(error: unknown) {
+      if (controller.signal.aborted) return;
+      setPreparingConnection(false);
+      if (connectionClaim.current === controller) connectionClaim.current = null;
+      setStorageError(error instanceof Error && error.message === instanceStorageError ? instanceStorageError : instanceCredentialError);
+    }
+    setPreparingConnection(true);
+    void withProfileStorageLock((signal) => prepareConnection(signal), controller.signal).catch((error: unknown) => {
+      if (controller.signal.aborted) return;
+      const message = error instanceof Error ? error.message : undefined;
+      const warning = message === revokeError || message === instanceCredentialError ? message :
+        hasUnfinishedRevocation() === undefined ? storageUnknown : memoryOnlySettings;
+      return prepareConnection(controller.signal, warning);
+    }).catch(onPrepareFailure);
   }
   function selectProfile(id: string) {
-    stopPreparingConnection();
-    savedConnection.current?.pending?.controller.abort();
-    savedConnection.current = null;
-    setRemembering(false);
-    session.disconnect();
-    mockControl.reset();
-    setActiveId(id);
-    setShouldConnect(id === "demo");
+    if (id !== "demo") requireInstance(id);
+    if (id === selected.current && !restoringId && activeSession.current.getSnapshot().phase !== "error") return;
+    const remembered = getRememberedSelection() ?? undefined;
+    setRestoredSelection((current) => current ?? remembered);
+    switchInstance(id);
   }
-  function disconnect(forget = false) {
+  function forgetSavedConnection() {
+    if (disconnecting) return;
+    setDisconnecting(true);
+    switchInstance(resolveDefaultInstance(roster.current, readDefaultInstance()));
+    void revokeCurrentRememberedConnection().then(() => {
+      setRestoredSelection(getRememberedSelection() ?? undefined);
+      setStorageError(undefined);
+      return finishForgettingConnection().catch(() => {
+        if (hasUnfinishedRevocation()) setStorageError(forgetError);
+      });
+    }).catch(() => {
+      setRestoredSelection(getRememberedSelection() ?? restoredSelection);
+      setStorageError(revokeError);
+    }).finally(() => setDisconnecting(false));
+  }
+  function disconnect() {
     if (disconnecting) return;
     const saved = savedConnection.current;
-    const savedId = restoredId ?? saved?.id;
-    const id = profile.mode === "native" ? (savedId ?? restoringId) : undefined;
+    const id = profile.mode === "native" ? (saved?.id ?? restoringId) : undefined;
     const confirmed =
-      forget ||
       saved?.id === id ||
       (restoredId === id && restoredSelection?.confirmed) ||
       (restoringId === id &&
@@ -478,13 +792,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (id) setDisconnecting(true);
     stopPreparingConnection();
     saved?.pending?.controller.abort();
-    if (profile.mode === "native") setRestoredSelection(undefined);
+    if (id) setRestoredSelection((current) => current?.id === id ? undefined : current);
     savedConnection.current = null;
     setRemembering(false);
     session.disconnect();
     setShouldConnect(false);
     setTokens({});
-    setActiveId(profiles[0].id);
+    setTemporaryEndpoint(undefined);
+    selectInstance(resolveDefaultInstance(roster.current, readDefaultInstance()));
     if (!id) return;
 
     const revocation = confirmed
@@ -518,6 +833,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       value={{
         profile,
         profiles,
+        defaultInstanceId,
         session,
         snapshot,
         theme,
@@ -532,9 +848,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setDefaultWorkspacePage,
         t,
         saveProfile,
+        probeProfile,
+        connectionFormRevision,
         selectProfile,
+        saveInstance,
+        removeInstance,
+        setInstanceFavorite,
+        moveInstance,
+        setDefaultInstance,
         token,
-        restoring: !!restoringId,
+        restoring: !!restoringId || preparingConnection,
         restoredConnection: !!restoredId,
         disconnecting,
         remembering:
@@ -544,16 +867,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         storageError,
         connect: () => {
           const saved = savedConnection.current;
-          if (
-            typeof shouldConnect === "string" &&
-            (saved?.id !== shouldConnect || saved.restored)
-          )
-            return;
-          if (shouldConnect) session.connect();
-          else setShouldConnect(true);
+          if (shouldConnect && typeof shouldConnect === "object") {
+            if ("rememberedId" in shouldConnect && (saved?.id !== shouldConnect.rememberedId || saved.restored)) return;
+            setPreparingConnection(true);
+            setShouldConnect({ ...shouldConnect });
+          } else if (shouldConnect) session.connect();
+          else setShouldConnect(1);
         },
-        disconnect: () => disconnect(),
-        forgetSavedConnection: () => disconnect(true),
+        disconnect,
+        forgetSavedConnection,
       }}
     >
       {children}
