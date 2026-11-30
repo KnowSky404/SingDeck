@@ -77,6 +77,7 @@ Capability state controls native service navigation. Service acceptance needs de
 - Preserve significant spacing in safe Traffic Analytics labels across grouping, display and export. Applying a new window by keyboard moves focus to the updated result and preserves the next Tab stop.
 - Audit XSS, remote text and URL handling, credentials, CSP and cross-origin policy, files, challenge forms, IndexedDB, service worker caches, dependencies, CI permissions and licenses. Preserve license notices and the independent UI. Capture actual findings and remaining exposure in the verification record.
 - Verify the final text used by Connections and Logs before displaying, searching or copying it. Check that masked outbound aliases remain distinct across resets and that exact filters and close actions maintain their native identity. Verify that ordinary ANSI formatting and exact source lookup survive the log text checks.
+- Keep the ordinary documentation allowlist outside Tailwind source scanning. Verify isolation with clean production builds under the same resolved toolchain and compare every emitted path and digest. A proposal to reuse earlier CI evidence also needs the exact trusted source, runner and toolchain identities.
 
 ## Delivery gates
 
