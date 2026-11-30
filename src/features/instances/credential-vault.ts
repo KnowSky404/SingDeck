@@ -1,4 +1,5 @@
 import {
+  defaultProfile,
   ensureProfileEndpointRevision,
   PROFILE_LIMIT,
   readStoredProfiles,
@@ -26,6 +27,7 @@ export interface VaultState {
   records: readonly VaultReference[];
   selected?: VaultReference;
   hasCredentials: boolean;
+  roster: Profile[];
 }
 
 interface EncryptedCredential {
@@ -275,6 +277,7 @@ function publicState(contents: VaultContents): VaultState {
     records,
     selected: records.find(({ id }) => id === contents.selectedId),
     hasCredentials: contents.records.length > 0 || contents.reservations.length > 0,
+    roster: profiles.length ? profiles : [defaultProfile],
   };
 }
 
@@ -417,7 +420,7 @@ export function enableCredentialVault(expectedLegacyId: string | undefined, sign
       // An old tab can record a denial while the upgrade transaction commits.
       if (!isRecordAvailable(migrated)) {
         await forgetVaultProfileUnderLock(migrated.profileId, AbortSignal.timeout(3000), migrated.id);
-        return { records: [], hasCredentials: false };
+        return publicState({ records: [], reservations: [] });
       }
       try {
         const marker = localStorage.getItem(databaseName);
