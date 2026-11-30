@@ -12,13 +12,14 @@ import {
 const profiles = {
   active: { name: "Active", origin: "http://127.0.0.1:4193" },
   shared: { name: "Shared", origin: "http://127.0.0.1:4193" },
+  alternate: { name: "Alternate", origin: "http://127.0.0.1:4193" },
   alpha: { name: "Alpha", origin: "http://127.0.0.1:4194" },
   beta: { name: "Beta", origin: "http://127.0.0.1:4195" },
   third: { name: "Third", origin: "http://127.0.0.1:4196" },
 } as const;
 type Profile = keyof typeof profiles;
 type FixtureEvent = { kind: "request" | "cancel" | "reply"; profile: string; method: string; matched: boolean };
-type FixtureCommand = { action: "hold" | "release" | "hold-version" | "release-version" | "incompatible"; profile: Profile };
+type FixtureCommand = { action: "hold" | "release" | "hold-version" | "release-version" | "incompatible" | "deny-status"; profile: Profile };
 
 const rpcPrefix = "/daemon.StartedService/";
 const fixturePrefix = "/overview-fixture/";
@@ -51,13 +52,14 @@ async function installFixture(page: Page) {
     SubscribeConnections: frame(toBinary(ConnectionEventsSchema, create(ConnectionEventsSchema, { reset: true }))),
   };
   const trailer = (status: number) => frame(new TextEncoder().encode(`grpc-status: ${status}\r\n`), 128);
-  await page.addInitScript(({ rpc, prefix, bindings, frames, empty, allowed, denied, incompatible, laterStatus }) => {
+  await page.addInitScript(({ rpc, prefix, bindings, frames, empty, allowed, denied, permissionDenied, incompatible, laterStatus }) => {
     const observed: FixtureEvent[] = [];
     const heldProfiles = new Set<string>();
     const releases = new Map<string, () => void>();
     const heldVersions = new Set<string>();
     const versionReleases = new Map<string, () => void>();
     const incompatibleProfiles = new Set<string>();
+    const statusRejections = new Map<string, () => void>();
     document.addEventListener("overview-fixture-events", () => {
       document.dispatchEvent(new CustomEvent("overview-fixture-observed", { detail: [...observed] }));
     });
@@ -69,6 +71,7 @@ async function installFixture(page: Page) {
         heldVersions.delete(profile);
         versionReleases.get(profile)?.();
       } else if (action === "incompatible") incompatibleProfiles.add(profile);
+      else if (action === "deny-status") statusRejections.get(profile)?.();
       else {
         heldProfiles.delete(profile);
         releases.get(profile)?.();
@@ -107,7 +110,7 @@ async function installFixture(page: Page) {
       const close = () => {
         if (stopped) return;
         stopped = true;
-        if (method === "SubscribeStatus") observed.push({ kind: "cancel", profile, method, matched });
+        if (method.startsWith("Subscribe")) observed.push({ kind: "cancel", profile, method, matched });
         stop();
       };
       const body = new ReadableStream<Uint8Array>({
@@ -137,6 +140,7 @@ async function installFixture(page: Page) {
           stop = () => {
             releases.delete(profile);
             clearInterval(timer);
+            if (method === "SubscribeStatus") statusRejections.delete(profile);
             signal?.removeEventListener("abort", abort);
           };
           signal?.addEventListener("abort", abort, { once: true });
@@ -144,6 +148,13 @@ async function installFixture(page: Page) {
           else if (profile === "active") {
             controller.enqueue(bytes);
             timer = setInterval(() => controller.enqueue(bytes), 200);
+            statusRejections.set(profile, () => {
+              stopped = true;
+              stop();
+              observed.push({ kind: "reply", profile, method, matched });
+              controller.enqueue(Uint8Array.from(permissionDenied));
+              controller.close();
+            });
           } else if (heldProfiles.has(profile)) releases.set(profile, sendStatus);
           else sendStatus();
         },
@@ -159,6 +170,7 @@ async function installFixture(page: Page) {
     empty: frame(),
     allowed: trailer(0),
     denied: trailer(16),
+    permissionDenied: trailer(7),
     incompatible: frame(toBinary(VersionSchema, create(VersionSchema, { version: "1.14.0", apiVersion: 3 }))),
     laterStatus: frame(toBinary(StatusSchema, create(StatusSchema, { memory: 900_000_000n, goroutines: 999 }))),
   });
@@ -401,4 +413,66 @@ test("cancels held samples on cancel, route exit, and exact credential revocatio
   } finally {
     await peer.close();
   }
+});
+
+test("keeps the active origin reserved after a terminal Status-only denial", async ({ page }) => {
+  await enrollProfiles(page, ["shared", "alternate"]);
+  const { region, select, start } = sampleControls(page);
+  const preservedStreams = (fixtureEvents: FixtureEvent[]) => fixtureEvents.filter(({ profile, method }) =>
+    profile === "active" && (method === "SubscribeServiceStatus" || method === "SubscribeLog"));
+  await expect.poll(async () => preservedStreams(await events(page))).toEqual(expect.arrayContaining([
+    { kind: "request", profile: "active", method: "SubscribeServiceStatus", matched: true },
+    { kind: "request", profile: "active", method: "SubscribeLog", matched: true },
+  ]));
+  const baseline = await events(page);
+  expect(preservedStreams(baseline)).toHaveLength(2);
+  await fixtureCommand(page, "deny-status", "active");
+  const error = page.getByRole("alert").filter({ hasText: "Connection failed" });
+  await expect(error).toContainText("This instance denied access. Check its access policy.");
+  await expect.poll(async () => (await events(page)).at(-1)).toEqual({
+    kind: "reply", profile: "active", method: "SubscribeStatus", matched: true,
+  });
+  const afterDenial = await events(page);
+  const storage = await credentialState(page);
+
+  await select("shared").check();
+  await select("alternate").check();
+  await start.click();
+  await expect(region.getByText("Sampling deferred", { exact: true })).toHaveCount(2);
+  await expect(region.getByText("Shares the active API origin.", { exact: true })).toHaveCount(2);
+  await expect(select("active")).toHaveCount(0);
+  expect(await events(page)).toEqual(afterDenial);
+  expect(preservedStreams(afterDenial)).toEqual(preservedStreams(baseline));
+  expect(await credentialState(page)).toEqual(storage);
+});
+
+test("refuses further fetches after the document is hidden before visibilitychange", async ({ page }) => {
+  await enrollProfiles(page, ["alpha"]);
+  const { region, select, start, cancel } = sampleControls(page);
+  const before = (await events(page)).length;
+  const version = expectedSample("alpha")[0];
+  await fixtureCommand(page, "hold-version", "alpha");
+  await select("alpha").check();
+  await start.click();
+  await expect(cancel).toBeEnabled();
+  await expect.poll(async () => independentCalls(await events(page), before)).toEqual([version]);
+  // Hold the visibility event until after the admission check can observe the live property.
+  const wasVisible = await page.evaluate((detail: FixtureCommand) => {
+    const wasVisible = !document.hidden;
+    document.addEventListener("visibilitychange", () => {
+      document.documentElement.dataset.overviewVisibilityObserved = "true";
+    }, { once: true });
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    document.dispatchEvent(new CustomEvent("overview-fixture-command", { detail }));
+    return wasVisible;
+  }, { action: "release-version", profile: "alpha" } satisfies FixtureCommand);
+  expect(wasVisible).toBe(true);
+  await expect(page).toHaveURL(/#\/instances$/);
+  await expect.poll(async () => independentCalls(await events(page), before)).toEqual([
+    version, { ...version, kind: "reply" },
+  ]);
+  await expect(cancel).toHaveCount(0);
+  await expect(page.locator("html")).not.toHaveAttribute("data-overview-visibility-observed", "true");
+  await expect(region.getByText("Sampled", { exact: true })).toHaveCount(0);
+  expect(independentCalls(await events(page), before)).toEqual([version, { ...version, kind: "reply" }]);
 });
