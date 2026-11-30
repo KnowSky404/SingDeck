@@ -1,10 +1,11 @@
-import { create, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
+import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { expect, test, type Page } from "@playwright/test";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
 import {
   ConnectionEventsSchema,
+  MarkTaildropInboxReadRequestSchema,
   ServiceStatus_Type,
   ServiceStatusSchema,
   StartedAtSchema,
@@ -23,7 +24,7 @@ function frame(payload: Uint8Array, flag = 0) {
 
 type StatusUpdate = MessageInitShape<typeof TailscaleStatusUpdateSchema>;
 
-function createTopologyFixture(origin: string, token: string, initial: StatusUpdate) {
+function createTopologyFixture(origin: string, token: string, initial: StatusUpdate, holdMarks = false) {
   const empty = frame(new Uint8Array());
   const trailer = frame(Buffer.from("grpc-status: 0\r\n"), 0x80);
   const unsupported = frame(Buffer.from("grpc-status: 12\r\n"), 0x80);
@@ -47,6 +48,7 @@ function createTopologyFixture(origin: string, token: string, initial: StatusUpd
   let canceled = 0;
   let activeStatus: ServerResponse | undefined;
   const unexpectedMethods: string[] = [];
+  const marks: { endpointTag: string; canceled: boolean; acknowledge: () => void }[] = [];
   const server = createServer((request, response) => {
     request.resume();
     response.setHeader("Access-Control-Allow-Origin", origin);
@@ -68,6 +70,20 @@ function createTopologyFixture(origin: string, token: string, initial: StatusUpd
       response.write(statusFrame(initial));
       return;
     }
+    if (method === "MarkTaildropInboxRead" && holdMarks) {
+      const chunks: Buffer[] = [];
+      request.on("data", (chunk: Buffer) => { chunks.push(chunk); });
+      request.once("end", () => {
+        const { endpointTag } = fromBinary(MarkTaildropInboxReadRequestSchema, Buffer.concat(chunks).subarray(5));
+        const mark = {
+          endpointTag, canceled: false,
+          acknowledge: () => response.end(Buffer.concat([empty, trailer])),
+        };
+        response.once("close", () => { mark.canceled = !response.writableEnded; });
+        marks.push(mark);
+      });
+      return;
+    }
     const stream = streams.get(method);
     if (stream) {
       if (method === "SubscribeStatus") {
@@ -82,7 +98,7 @@ function createTopologyFixture(origin: string, token: string, initial: StatusUpd
     response.end(message ? Buffer.concat([message, trailer]) : unsupported);
   });
   return {
-    server, token, unexpectedMethods,
+    server, token, unexpectedMethods, marks,
     subscriptions: () => subscriptions,
     canceled: () => canceled,
     publish(update: StatusUpdate) {
@@ -115,6 +131,22 @@ async function expectPrivateFieldsHidden(page: Page, markers: string[]) {
     const publicState = [document.body.innerHTML, location.href, JSON.stringify(localStorage), JSON.stringify(sessionStorage)];
     return publicState.some((text) => values.some((value) => text.includes(value)));
   }, markers)).toBe(false);
+}
+
+async function dispatchMarkFromEnglish(page: Page, endpointTag: string) {
+  const heading = page.getByRole("heading", { name: endpointTag, exact: true });
+  await heading.locator("..").getByRole("button", { name: "Mark inbox read", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Mark inbox read?", exact: true });
+  await expect(dialog.getByText(endpointTag, { exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: "Mark inbox read", exact: true }).click();
+}
+
+async function switchTopologyToChinese(page: Page) {
+  await page.getByRole("button", { name: "Display settings", exact: true }).click();
+  await page.getByRole("radio", { name: "简体中文", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
+  await expect(page).toHaveURL(/#\/settings\/tailscale$/);
 }
 
 test("shows read-only Tailscale topology from the current subscription without private metadata", async ({ page, baseURL, isMobile }) => {
@@ -434,6 +466,113 @@ test("revokes a held mark-read target when a status-only row shares its fallback
     await expect(duplicate).toHaveCount(1);
     await expect(duplicate.locator("..").getByRole("button", { name: "Mark inbox read", exact: true })).toBeEnabled();
     await expect(mark).toHaveCount(2);
+    expect(fixture.subscriptions()).toBe(1);
+    expect(fixture.unexpectedMethods).toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("aborts a dispatched mark-read when changing locale makes its heading ambiguous", async ({ page, baseURL, isMobile }) => {
+  if (!baseURL) throw new Error("The Playwright app URL is required.");
+  if (isMobile) await page.setViewportSize({ width: 320, height: 740 });
+  const token = randomBytes(24).toString("hex");
+  const owner = { endpointTag: "未命名端点", backendState: "Running", canShareFiles: true, unreadFileCount: 2 };
+  const unnamed = { endpointTag: "", backendState: "NeedsLogin" };
+  const fixture = createTopologyFixture(new URL(baseURL).origin, token, { endpoints: [owner, unnamed] }, true);
+  try {
+    await openSettings(page, fixture);
+    await page.getByRole("link", { name: "Tailscale endpoint status", exact: true }).press("Enter");
+    await expect(page.getByRole("heading", { name: "Unnamed endpoint", exact: true })).toBeVisible();
+    await dispatchMarkFromEnglish(page, owner.endpointTag);
+    await expect.poll(() => fixture.marks.map(({ endpointTag }) => endpointTag)).toEqual([owner.endpointTag]);
+    await expect(page.getByText("Waiting for the core to confirm unread status…", { exact: true })).toBeVisible();
+
+    await switchTopologyToChinese(page);
+    await expect(page.getByRole("heading", { name: owner.endpointTag, exact: true })).toHaveCount(2);
+    await expect(page.getByText("需要登录", { exact: true })).toBeVisible();
+    await expect.poll(() => fixture.marks[0].canceled, { timeout: 2_000 }).toBe(true);
+    await expect(page.getByText("正在等待核心确认未读状态…", { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "将收件箱标为已读", exact: true })).toHaveCount(0);
+
+    fixture.publish({ endpoints: [{ ...owner, unreadFileCount: 0 }, unnamed] });
+    const unread = page.getByText("未读 Taildrop 文件", { exact: true }).locator("..").locator("dd");
+    await expect(unread).toHaveText("0");
+    await expect(page.getByText("Taildrop 收件箱已标为已读。", { exact: true })).toHaveCount(0);
+    expect(fixture.marks).toHaveLength(1);
+    expect(fixture.subscriptions()).toBe(1);
+    expect(fixture.canceled()).toBe(0);
+    expect(fixture.unexpectedMethods).toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("keeps a dispatched mark-read through a unique locale switch and subscribed zero before acknowledgment", async ({ page, baseURL, isMobile }) => {
+  if (!baseURL) throw new Error("The Playwright app URL is required.");
+  if (isMobile) await page.setViewportSize({ width: 320, height: 740 });
+  const token = randomBytes(24).toString("hex");
+  const owner = { endpointTag: "Unnamed endpoint", backendState: "Running", canShareFiles: true, unreadFileCount: 2 };
+  const fixture = createTopologyFixture(new URL(baseURL).origin, token, { endpoints: [owner] }, true);
+  try {
+    await openSettings(page, fixture);
+    await page.getByRole("link", { name: "Tailscale endpoint status", exact: true }).press("Enter");
+    await dispatchMarkFromEnglish(page, owner.endpointTag);
+    await expect.poll(() => fixture.marks.map(({ endpointTag }) => endpointTag)).toEqual([owner.endpointTag]);
+    await expect(page.getByText("Waiting for the core to confirm unread status…", { exact: true })).toBeVisible();
+
+    await switchTopologyToChinese(page);
+    fixture.publish({ endpoints: [{ ...owner, unreadFileCount: 0 }, { endpointTag: "", backendState: "NeedsLogin" }] });
+    await expect(page.getByRole("heading", { name: owner.endpointTag, exact: true })).toHaveCount(1);
+    await expect(page.getByRole("heading", { name: "未命名端点", exact: true })).toHaveCount(1);
+    const unread = page.getByText("未读 Taildrop 文件", { exact: true }).locator("..").locator("dd");
+    await expect(unread).toHaveText("0");
+    await expect(page.getByRole("button", { name: "将收件箱标为已读", exact: true })).toHaveCount(0);
+    await expect(page.getByText("正在等待核心确认未读状态…", { exact: true })).toBeVisible();
+    expect(fixture.marks[0].canceled).toBe(false);
+    await expect(page.getByText("Taildrop 收件箱已标为已读。", { exact: true })).toHaveCount(0);
+
+    fixture.marks[0].acknowledge();
+    await expect(page.getByText("Taildrop 收件箱已标为已读。", { exact: true })).toBeVisible();
+    expect(fixture.marks).toHaveLength(1);
+    expect(fixture.marks[0].canceled).toBe(false);
+    expect(fixture.subscriptions()).toBe(1);
+    expect(fixture.unexpectedMethods).toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("redacts display aliases of the effective Bearer without losing a safe mark-read target", async ({ page, baseURL, isMobile }) => {
+  if (!baseURL) throw new Error("The Playwright app URL is required.");
+  if (isMobile) await page.setViewportSize({ width: 320, height: 740 });
+  const left = randomBytes(12).toString("hex");
+  const right = randomBytes(12).toString("hex");
+  const token = `${left}\u00A0  ${right}`;
+  const safeTag = "unrelated  fleet";
+  const aliases = [
+    `node-${token}-raw`,
+    `node-${left} ${right}-folded`,
+    `node-${left}\u00A0${right}-nbsp`,
+    `node-${left}%20${right}-encoded`,
+    `node-${left}%2520${right}-nested`,
+  ];
+  const fixture = createTopologyFixture(new URL(baseURL).origin, token, {
+    endpoints: [...aliases, safeTag].map((endpointTag) => ({
+      endpointTag, backendState: "Running", canShareFiles: true, unreadFileCount: 2,
+    })),
+  });
+  try {
+    await openSettings(page, fixture);
+    await page.getByRole("link", { name: "Tailscale endpoint status", exact: true }).press("Enter");
+    await expect(page.getByText("Running", { exact: true })).toHaveCount(aliases.length + 1);
+    await expect(page.getByRole("heading", { name: "[redacted]", exact: true })).toHaveCount(aliases.length);
+    await expectPrivateFieldsHidden(page, [left, right]);
+    const safeHeading = page.getByRole("heading", { name: "unrelated fleet", exact: true });
+    expect(await safeHeading.textContent()).toBe(safeTag);
+    const mark = page.getByRole("button", { name: "Mark inbox read", exact: true });
+    await expect(mark).toHaveCount(1);
+    await expect(safeHeading.locator("..").getByRole("button", { name: "Mark inbox read", exact: true })).toBeEnabled();
     expect(fixture.subscriptions()).toBe(1);
     expect(fixture.unexpectedMethods).toEqual([]);
   } finally {

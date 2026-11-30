@@ -1,4 +1,5 @@
 import type { TailscaleEndpointStatus, TailscalePeer } from "@/proto/daemon/started_service_pb";
+import { plainLog } from "@/lib/ansi";
 import { safeNativeText } from "./notifications";
 
 export const TAILSCALE_ENDPOINT_LIMIT = 64;
@@ -281,6 +282,15 @@ export class TailscaleTopologyPrivacy {
 
 function displayKey(tag: string) {
   return normalizedLabel(tag).replace(/\s+/gu, " ");
+}
+
+export function createTailscaleLabelRedactor(effectiveBearer: string, redact: (value: string) => string) {
+  const rendered = (value: string) => displayKey(plainLog(visibleLabel(value)).replace(/[\p{Cc}\p{Cf}]/gu, " ")).trim();
+  const alias = rendered(effectiveBearer);
+  return (value: string) => {
+    const exact = redact(value);
+    return exact === value && alias && rendered(value).includes(alias) ? "[redacted]" : exact;
+  };
 }
 
 export function hasUnnamedHeadingCollision(
