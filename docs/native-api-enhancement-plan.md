@@ -70,6 +70,8 @@ Use a bounded in-memory comparison set initially. Local diagnostic history is op
 
 Capability state controls native service navigation. Service acceptance needs dedicated fixtures with the corresponding build, configuration, and where applicable hardware or authenticated test network.
 
+The Taildrop receiving slice shows bounded file labels and observed progress, with an unknown total when the sender omits the size. Canceling requires explicit confirmation of a current row and uses the exact endpoint, sender ID and filename over HTTP gRPC-Web. The action waits for both acknowledgment and a same-scope inbox update after dispatch that omits the exact transfer. Report only that the transfer is absent from Receiving files, since it may have completed in the meantime. Verify that stale confirmations are discarded, route exit aborts an outstanding request, and raw sender IDs observed in the session remain private. Acceptance includes a controlled peer fixture with two active receives, removal of only the target's partial file, and a matching checksum after the other transfer completes. [Verification](verification.md#live-taildrop-receive-cancellation)
+
 ## Phase 5 — Performance, Security and Stable Release
 
 - Measure connection, log and outbound workloads at 1,000, 10,000 and higher records. Record environment, bundle size, first display, route change, long tasks, render time, memory and extended stability. Change batching, retry budgets, subscription granularity, pagination, virtualization or code splitting where measurements justify it. Use cancellable scopes and watchdogs appropriate to each stream.
