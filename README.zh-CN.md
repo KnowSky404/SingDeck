@@ -8,9 +8,10 @@
 
 ![SingDeck 演示概览，显示实时流量、活跃连接和服务状态](docs/screenshots/overview-zh-CN.png)
 
-- 实时流量、出站组、连接和 ANSI 彩色日志。
-- 当前源码新增全量出站清单、原生网络质量及 STUN 测试，以及核心上报的配置弃用警告。
-- 连接受支持的原生实例后，可在「设置」中查看已配置的动态 USB/IP 服务及共享设备数量。
+- 实时流量、运行历史、支持导出和批量断开的连接检查器，以及 ANSI 彩色日志。
+- 流量分析按连接属性汇总观测字节，可按时间窗口导出并查看数据覆盖情况。
+- 实时出站清单、原生网络质量及 STUN 测试，以及核心上报的配置弃用警告。
+- 「设置」提供原生 Clash 模式，以及已配置的 USB/IP、OpenConnect 和 OpenVPN 服务的只读状态。工作区提供通知中心。
 - 支持中英文及浅色、深色和系统主题。在信任的设备上勾选「记住此设备」，用同一浏览器重新打开面板时可自动重连。
 
 ## 本地使用
@@ -34,6 +35,6 @@
 
 ## 文档
 
-[原生 API 能力矩阵](docs/native-api-capabilities.md) · [验证记录](docs/verification.md) · [中文 Wiki](https://github.com/KnowSky404/SingDeck/wiki/Home-zh-CN) · [English Wiki](https://github.com/KnowSky404/SingDeck/wiki) · [开发文档](docs/development.md) · [贡献指南](CONTRIBUTING.md)
+[原生 API 能力矩阵](docs/native-api-capabilities.md) · [路线图](docs/roadmap.md) · [更新日志](docs/changelog.md) · [验证记录](docs/verification.md) · [中文 Wiki](https://github.com/KnowSky404/SingDeck/wiki/Home-zh-CN) · [English Wiki](https://github.com/KnowSky404/SingDeck/wiki) · [开发文档](docs/development.md) · [贡献指南](CONTRIBUTING.md)
 
 [AGPL-3.0-or-later](LICENSE)。分发时保留[第三方声明](THIRD_PARTY_NOTICES.md)和对应源码。

@@ -8,9 +8,10 @@ A web dashboard for **sing-box 1.14.0+ / native Service API 4**. Connect directl
 
 ![SingDeck demo overview showing live traffic, active connections, and service status](docs/screenshots/overview-en.png)
 
-- Live traffic, outbound groups, connections, and ANSI-colored logs.
-- The current source adds live outbound inventory, native network quality and STUN tests, and configuration deprecations reported by the core.
-- Settings shows read-only USB/IP Server status for configured dynamic services on supported native instances.
+- Live traffic, runtime history, a connection inspector with export and bulk close, and ANSI-colored logs.
+- Traffic Analytics groups observed bytes and exports a selected window with coverage labels.
+- Live outbound inventory, native network quality and STUN tests, and configuration deprecations reported by the core.
+- Settings adds native Clash Mode and read-only status for configured USB/IP, OpenConnect and OpenVPN services. The workspace includes a Notification Center.
 - English/简体中文 and light/dark/system themes. On a trusted device, choose **Remember this device** to reconnect when you reopen SingDeck in the same browser.
 
 ## Run locally
@@ -34,6 +35,6 @@ Use a new, writable directory. Restart sing-box, then open `http://127.0.0.1:<ap
 
 ## Documentation
 
-[Native API capabilities](docs/native-api-capabilities.md) · [Verification](docs/verification.md) · [Wiki](https://github.com/KnowSky404/SingDeck/wiki) · [中文 Wiki](https://github.com/KnowSky404/SingDeck/wiki/Home-zh-CN) · [Development](docs/development.md) · [Contributing](CONTRIBUTING.md)
+[Native API capabilities](docs/native-api-capabilities.md) · [Roadmap](docs/roadmap.md) · [Changelog](docs/changelog.md) · [Verification](docs/verification.md) · [Wiki](https://github.com/KnowSky404/SingDeck/wiki) · [中文 Wiki](https://github.com/KnowSky404/SingDeck/wiki/Home-zh-CN) · [Development](docs/development.md) · [Contributing](CONTRIBUTING.md)
 
 [AGPL-3.0-or-later](LICENSE); retain the [third-party notices](THIRD_PARTY_NOTICES.md) and corresponding source when redistributing.

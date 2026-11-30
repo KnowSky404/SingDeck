@@ -1,9 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
 
 - The Outbounds page adds a live inventory alongside group controls. It includes ungrouped records, native latency history and filters, plus explicit per-node and queued batch tests.
 - Diagnostics adds native network quality and STUN tests with live readings, cancellation, export and optional in-page comparison.
 - Configuration health shows core-reported deprecations and official migration links. The per-session Capability Registry reflects runtime evidence and distinguishes unavailable capabilities from request failures.
+- Runtime Monitor shows connection, memory and traffic history. Traffic Analytics groups browser-observed bytes by connection metadata and exports a selected window with coverage indicators.
+- Connection Inspector adds observed rates, retained history, configurable columns, JSON export and confirmed filtered close. After a stream interruption, connection export and close wait for the replacement reset.
+- Settings adds native Clash Mode and read-only USB/IP, OpenConnect and OpenVPN status. The workspace also adds a Notification Center and an explicit action to clear the core log buffer.
+- The dashboard can be installed in supported browsers. Display preferences include Overview layout and history controls, a native workspace default page and preference file import and export.
 
 Existing bookmarks use the same hash routes. The sing-box configuration, dashboard installation path, credentials and supported stable API revision carry over. The [deployment guide](deployment.md) documents diagnostic use and limits. [Previous releases](https://github.com/KnowSky404/SingDeck/releases)
