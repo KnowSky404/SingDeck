@@ -522,7 +522,13 @@ The repair at `95c87fa7a0bd8979ae4644c7e485fc7c6758e308` screens the authenticat
 
 One-worker Chromium at 1280 and 320 px passed Overview and Logs rendering, clipboard reads and exact downloaded text. The fixture used the built-in dashboard, real authorization and Status from official sing-box 1.14.0/API 4. A controlled synthetic log frame supplied the privacy cases. The test checked the exact outgoing disposable Bearer bytes and verified ordinary styled text and spacing. Separate real loopback cases confirmed exact source-to-Logs lookup at both widths. The 56-file `dist/` manifest had SHA-256 `b2eb9d4699805afccd2e2fc8c2939fa4c1425df7c759889b739ca07905031aba`. [Browser regression](../e2e/native.spec.ts) · [Projection tests](../tests/ansi.test.ts)
 
-Physical Android, physical iOS and the actual HTTPS target each have a pending acceptance procedure below. Record the tested source and artifact digest in the sanitized results.
+#### Manual acceptance handoff
+
+The corrected local candidate uses main commit `ba28b5ae5aa0548870ad3f5d6b6cb325aba255d2`, tree `65e5f0dfbd6ba8a31418ce958f74c62ad309fcac` and package version `0.10.0`. Full main CI passed. Its build matches the native Logs privacy follow-up above byte for byte, closing the P2 in the baseline. The local ZIP SHA-256 is `bc7368cde8558bdd4b604b94449c46dfbc4e642bd0d2d48d732e0bbe52c46d34`. The 56-file `dist/` manifest SHA-256 is `b2eb9d4699805afccd2e2fc8c2939fa4c1425df7c759889b739ca07905031aba`. Official sing-box 1.14.0 downloaded this exact ZIP in a loopback fixture and served all 56 matching files at `/dashboard/`. [Corrected main CI](https://github.com/KnowSky404/SingDeck/actions/runs/46390693071)
+
+Once the release archive is available, verify `singdeck-v0.11.0.zip` against its published `SHA256SUMS`. Use that archive, or a deployment verified against its contents, for the pending [Android](#physical-android-chrome-acceptance), [iOS](#physical-ios-safari-acceptance) and [actual HTTPS target](#actual-https-target-acceptance) checks. [v0.11.0 release](https://github.com/KnowSky404/SingDeck/releases/tag/v0.11.0) · [Candidate gates](development.md#candidates-and-publication)
+
+Record each run's date, tested tag or full source SHA, archive or file-manifest SHA-256, device and browser versions or hosting topology and mount, core and API versions, and observed permission and recovery outcomes. Use aliases for private hosts and omit credentials, private configuration and real traffic or logs from shared evidence.
 
 ### Physical Android Chrome acceptance
 
