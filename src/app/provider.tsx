@@ -19,6 +19,7 @@ import {
   ensureProfileEndpointRevision,
   hasPerProfileRoster,
   mockProfile,
+  perProfileStorageKey,
   PROFILE_LIMIT,
   sameProfileBinding,
   updateProfileDetails,
@@ -140,6 +141,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const defaultInstanceId = resolveDefaultInstance(profiles, defaultPreference);
   const [activeId, setActiveId] = useState(defaultInstanceId);
   const roster = useRef(profiles);
+  const activeSession = useRef<InstanceSession>(null);
   const profileStorageMode = useRef<ProfileStorageMode>("legacy");
   const isolatedTemporaryRoster = useRef(false);
   const selected = useRef(activeId);
@@ -186,6 +188,31 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }>(null);
   const [storageError, setStorageError] = useState<string>();
   const [connectionFormRevision, setConnectionFormRevision] = useState(0);
+  const refreshStaleConnection = useCallback((next: Profile[], id: string, error = staleConnection) => {
+    activeSession.current?.disconnect();
+    connectionClaim.current?.abort();
+    restoreAttempt.current?.scope.abort();
+    const saved = savedConnection.current;
+    saved?.pending?.controller.abort();
+    if (saved?.claimedHere) {
+      const discard = saved.inVault ? forgetVaultCredential(saved.profile.id, saved.id) : discardUncommittedConnection(saved.id);
+      void discard.catch(() => undefined);
+    }
+    savedConnection.current = null;
+    setPreparingConnection(false);
+    setRemembering(false);
+    setRestoringSelection(null);
+    setShouldConnect(false);
+    setTokens({});
+    setTemporaryEndpoint(undefined);
+    setRestoredSelection(getRememberedSelection() ?? undefined);
+    const preference = readDefaultInstance();
+    setDefaultPreference(preference);
+    updateRoster(next);
+    selectInstance(next.some((entry) => entry.id === id) ? id : resolveDefaultInstance(next, preference));
+    setConnectionFormRevision((current) => current + 1);
+    setStorageError(error);
+  }, [selectInstance, updateRoster]);
   const refreshCredentialStorage = useCallback((signal?: AbortSignal) => {
     const read = ++credentialRead.current;
     return readCredentialStorageModeHint(signal).then(async (mode) => {
@@ -194,14 +221,25 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (signal?.aborted || read !== credentialRead.current) return;
       if (!current && (mode === "per-profile" || profileStorageMode.current === "per-profile"))
         throw new Error(storageUnknown);
-      if (current && profileStorageMode.current === "legacy") {
-        profileStorageMode.current = "per-profile";
-        setDisplayedStorageMode("per-profile");
-        const latest = loadProfiles("per-profile");
-        updateRoster(latest);
-        setConnectionFormRevision((current) => current + 1);
-        if (selected.current !== "demo" && !latest.some(({ id }) => id === selected.current))
-          selectInstance(resolveDefaultInstance(latest, readDefaultInstance()));
+      if (current) {
+        const modeChanged = profileStorageMode.current === "legacy";
+        if (modeChanged) {
+          profileStorageMode.current = "per-profile";
+          setDisplayedStorageMode("per-profile");
+        }
+        const latest = current.roster;
+        const selectedId = selected.current;
+        const previous = roster.current.find(({ id }) => id === selectedId);
+        const nextBinding = latest.find(({ id }) => id === selectedId);
+        if (!restoreOnBoot.current && previous && !sameProfileBinding(previous, nextBinding)) {
+          refreshStaleConnection(latest, selectedId);
+        } else {
+          updateRoster(latest);
+          if (selectedId !== "demo") {
+            if (modeChanged) setConnectionFormRevision((current) => current + 1);
+            if (!nextBinding) selectInstance(resolveDefaultInstance(latest, readDefaultInstance()));
+          }
+        }
       }
       setCredentialStorage(current ?? "legacy");
       if (!restoreOnBoot.current) return;
@@ -227,13 +265,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setStorageError(storageUnknown);
       }
     });
-  }, [selectInstance, updateRoster]);
+  }, [refreshStaleConnection, selectInstance, updateRoster]);
   useEffect(() => {
     if (!canRememberConnection()) return;
     const scope = new AbortController();
     void refreshCredentialStorage(scope.signal);
     function onStorage(event: StorageEvent) {
-      if (event.key === credentialVaultChangeKey || event.key === null)
+      if (event.key === credentialVaultChangeKey || event.key === null ||
+        (event.key === perProfileStorageKey && profileStorageMode.current === "per-profile"))
         void refreshCredentialStorage(scope.signal);
     }
     addEventListener("storage", onStorage);
@@ -242,28 +281,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       removeEventListener("storage", onStorage);
     };
   }, [refreshCredentialStorage]);
-  const refreshStaleConnection = useCallback((next: Profile[], id: string, error = staleConnection) => {
-    connectionClaim.current?.abort();
-    const saved = savedConnection.current;
-    saved?.pending?.controller.abort();
-    if (saved?.claimedHere) {
-      const discard = saved.inVault ? forgetVaultCredential(saved.profile.id, saved.id) : discardUncommittedConnection(saved.id);
-      void discard.catch(() => undefined);
-    }
-    savedConnection.current = null;
-    setPreparingConnection(false);
-    setRemembering(false);
-    setShouldConnect(false);
-    setTokens({});
-    setTemporaryEndpoint(undefined);
-    setRestoredSelection(getRememberedSelection() ?? undefined);
-    const preference = readDefaultInstance();
-    setDefaultPreference(preference);
-    updateRoster(next);
-    selectInstance(next.some((entry) => entry.id === id) ? id : resolveDefaultInstance(next, preference));
-    setConnectionFormRevision((current) => current + 1);
-    setStorageError(error);
-  }, [selectInstance, updateRoster]);
   const isolateTemporaryRoster = useCallback(() => {
     if (isolatedTemporaryRoster.current) return true;
     isolatedTemporaryRoster.current = true;
@@ -410,7 +427,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       ),
     [profileId, mode, endpoint, endpointRevision, tls, autoReconnect, intervalMs, windowSeconds, token, mockControl],
   );
-  const activeSession = useRef(session);
   useLayoutEffect(() => { activeSession.current = session; }, [session]);
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
   useEffect(() => {
@@ -709,7 +725,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
     savedConnection.current = null;
     setRemembering(false);
-    activeSession.current.disconnect();
+    activeSession.current?.disconnect();
     mockControl.reset();
     setTokens({});
     setTemporaryEndpoint(undefined);
@@ -979,7 +995,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }
   function selectProfile(id: string) {
     if (id !== "demo") requireInstance(id);
-    if (id === selected.current && !restoringId && activeSession.current.getSnapshot().phase !== "error") return;
+    if (id === selected.current && !restoringId && activeSession.current?.getSnapshot().phase !== "error") return;
     const remembered = credentialStorage === "legacy" ? getRememberedSelection() ?? undefined : undefined;
     setRestoredSelection((current) => current ?? remembered);
     switchInstance(id);
@@ -992,7 +1008,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         ++credentialRead.current;
         profileStorageMode.current = "per-profile";
         setDisplayedStorageMode("per-profile");
-        const latest = loadProfiles("per-profile");
+        const latest = state.roster;
         const preference = readDefaultInstance();
         switchInstance(latest.some(({ id }) => id === selected.current) ? selected.current : resolveDefaultInstance(latest, preference));
         setStorageError(undefined);

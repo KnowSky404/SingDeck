@@ -2,7 +2,7 @@ import { validateEndpoint } from "@/api/client";
 
 export const PROFILE_LIMIT = 20;
 const profileStorageKey = "singdeck.profiles.v1";
-const perProfileStorageKey = "singdeck.profiles.v2";
+export const perProfileStorageKey = "singdeck.profiles.v2";
 const labelLimit = 80;
 const tagLimit = 16;
 const reservedIds = new Set(["demo", "__proto__", "constructor", "prototype"]);
