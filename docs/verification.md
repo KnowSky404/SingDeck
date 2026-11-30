@@ -429,6 +429,16 @@ Chromium 159.0.8154.6 loaded the public `/SingDeck/` mount with browser certific
 
 The `v0.9.0` tag, main CI and successful Pages deployment each verified `203701b`. Both release ZIPs passed the published checksum. All 48 files in the archive matched the accepted production preview and the independently fetched public Pages files. Managed desktop Chrome reached the public Demo, showed `0.9.0`, and switched the Traffic Analytics table from Domain to Outbound. The matching local production artifact passed Demo and official-core loopback browser checks on desktop and 320 px mobile Chromium. The public check used Demo data. [Stable release](https://github.com/KnowSky404/SingDeck/releases/tag/v0.9.0) · [Main CI](https://github.com/KnowSky404/SingDeck/actions/runs/46328778103) · [Pages deployment](https://github.com/KnowSky404/SingDeck/actions/runs/46329544091)
 
+### v0.10.0 hosting and installation preflight
+
+The 56-file production build from `4af8410` matched the published `v0.10.0` ZIP byte for byte. Both release archives passed `SHA256SUMS`. The archive SHA-256 was `5111b2996589deb2750f57ca898a90812434b8282d865501089165605208862d`. The deployed Pages HTML matched the archive. [Stable release](https://github.com/KnowSky404/SingDeck/releases/tag/v0.10.0) · [Main CI](https://github.com/KnowSky404/SingDeck/actions/runs/46355846450) · [Pages deployment](https://github.com/KnowSky404/SingDeck/actions/runs/46356724137)
+
+All 56 public files matched the release archive over verified HTTPS. Managed Chrome opened Pages, displayed `Dashboard version v0.10.0` in About and reached the simulated Overview in Mock mode. A separate pinned Chromium replay of the verified public files exercised those steps at desktop and 320 px, checked the install manifest scope and observed zero off-mount or native daemon traffic. [Public dashboard](https://knowsky404.github.io/SingDeck/#/)
+
+Isolated Chromium 159.0.8154.6, Firefox 159.0 and Linux WebKit 27.2 used the release files in the built-in dashboard of official sing-box 1.14.0/API 4 over loopback TLS 1.3. Each rejected a hostname mismatch, subscribed to live Status, and revalidated version and resumed Status after the core restarted. Reload preserved the hash and cleared the unremembered token. Browser certificate validation remained enabled. The network namespace permitted loopback only. The fixture recorded zero page errors, write RPCs and off-origin requests.
+
+All three engines passed independent Demo hosting checks at desktop and 320 px. The checks covered the `/SingDeck/` and `/preview/` mounts, relative assets, install manifests and scoped reload. Headed Chromium installed the dashboard, launched it in a standalone window, rejected a launch outside its scope and uninstalled it. Desktop OS launcher integration, physical mobile installation, target reverse-proxy behavior and remote browser network permission remain separate acceptance items.
+
 ### Public Pages to a loopback native API
 
 Full headless Chromium 159.0.8154.6 loaded the actual `v0.8.1` Pages mount over TLS 1.3. Each of three fresh cases received the verified release HTML. A disposable official sing-box 1.14.0 listener used loopback HTTP and allowed CORS only for the Pages origin. Web security and certificate validation used stock settings. The temporary root fixture disabled Chromium's Linux process sandbox.
