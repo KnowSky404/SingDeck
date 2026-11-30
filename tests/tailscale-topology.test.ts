@@ -2,10 +2,26 @@ import { create } from "@bufbuild/protobuf";
 import { Code } from "@connectrpc/connect";
 import { expect, it, vi } from "vitest";
 import { GrpcWebResponseLimitError, limitGrpcWebResponse, TAILSCALE_STATUS_FRAME_LIMIT } from "@/api/bounded-grpc-web";
+import { safeNativeText } from "@/api/notifications";
 import { TAILSCALE_PEER_LIMIT, tailscaleEndpoints, TailscaleTopologyPrivacy } from "@/api/tailscale";
 import { TailscaleEndpointStatusSchema, TailscalePeerSchema } from "@/proto/daemon/started_service_pb";
 
 const redact = (value: string) => value;
+
+it("keeps label preparation within two decode steps and preserves the original safe display", () => {
+  const literal = "fleet+notes";
+  const once = encodeURIComponent(literal);
+  const twice = encodeURIComponent(once);
+  const threeTimes = encodeURIComponent(twice);
+  const check = vi.fn(redact);
+  const prepare = vi.fn(redact);
+  expect(safeNativeText(threeTimes, check, 160, prepare)).toBe(threeTimes);
+  expect(prepare.mock.calls).toEqual([[threeTimes], [twice]]);
+  expect(check).not.toHaveBeenCalledWith(literal);
+  check.mockClear();
+  expect(safeNativeText("fleet+%6Eotes", check, 160)).toBe("fleet+%6Eotes");
+  expect(check).toHaveBeenCalledWith(literal);
+});
 
 it("projects only safe self and grouped peer labels, online flags and the exact reported exit match", () => {
   const endpoint = create(TailscaleEndpointStatusSchema, {
