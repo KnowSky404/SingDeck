@@ -37,20 +37,31 @@ export default function TailscaleStatus() {
   const heading = useRef<HTMLHeadingElement>(null);
   const cancelMarkRead = useRef<HTMLButtonElement>(null);
   const markReadTrigger = useRef<HTMLButtonElement>(null);
+  const pendingMarkRead = useRef<AbortController>(null);
   const [selection, setSelection] = useState<InboxReadSelection>();
   const [feedback, setFeedback] = useState<InboxReadFeedback>();
   useEffect(() => {
     heading.current?.focus({ preventScroll: true });
   }, [session]);
   useEffect(() => {
+    function endVisit() {
+      pendingMarkRead.current?.abort();
+      pendingMarkRead.current = null;
+    }
     const handleHashChange = (event: HashChangeEvent) => {
       if (new URL(event.oldURL).hash !== tailscaleStatusHash || new URL(event.newURL).hash === tailscaleStatusHash) return;
+      endVisit();
+      markReadTrigger.current = null;
       setSelection(undefined);
       setFeedback(undefined);
+      if (location.hash === tailscaleStatusHash) heading.current?.focus({ preventScroll: true });
     };
     window.addEventListener("hashchange", handleHashChange);
-    return () => window.removeEventListener("hashchange", handleHashChange);
-  }, []);
+    return () => {
+      window.removeEventListener("hashchange", handleHashChange);
+      endVisit();
+    };
+  }, [session]);
 
   const action = feedback?.session === session ? feedback.status : undefined;
   const marking = action === "pending";
@@ -62,15 +73,19 @@ export default function TailscaleStatus() {
   }
 
   const confirmMarkRead = () => {
-    if (!selected || marking) return;
+    if (!selected || marking || pendingMarkRead.current) return;
     setSelection(undefined);
     if (location.hash !== tailscaleStatusHash || !hasCurrentInboxReadTarget(session.getSnapshot(), selected)) {
       setFeedback({ session, status: "stale" });
       return;
     }
+    const visit = new AbortController();
+    pendingMarkRead.current = visit;
     const pending = { session, status: "pending" } as const;
     setFeedback(pending);
-    void session.markTaildropInboxRead(selected.target, selected.unread).then((status) => {
+    void session.markTaildropInboxRead(selected.target, selected.unread, visit.signal).then((status) => {
+      if (pendingMarkRead.current !== visit || visit.signal.aborted) return;
+      pendingMarkRead.current = null;
       setFeedback((current) => current === pending ? { session, status } : current);
     });
   };

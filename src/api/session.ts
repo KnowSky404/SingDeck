@@ -1493,7 +1493,7 @@ export class InstanceSession {
     this.update({ tailscaleEndpoints: rows });
   }
 
-  markTaildropInboxRead = async (target: number, expectedUnread: number):
+  markTaildropInboxRead = async (target: number, expectedUnread: number, visit?: AbortSignal):
     Promise<"read" | "unconfirmed" | "unavailable" | "failed" | "stale"> => {
     const detail = this.detailScope?.signal;
     const service = this.serviceReadsScope?.signal;
@@ -1505,7 +1505,7 @@ export class InstanceSession {
       !detail || detail.aborted || !service || service.aborted || !session || session.aborted ||
       !status || status.aborted || !stream || stream.aborted || !this.canReadEndpointStatus() ||
       !this.snapshot.serviceActionsReady || !this.pending.loaded.tailscale ||
-      this.pending.streamErrors.tailscale || this.taildropInboxRead
+      this.pending.streamErrors.tailscale || this.taildropInboxRead || visit?.aborted
     ) return "unavailable";
     const reference = [...this.tailscaleReadReferences].find(([, row]) => row.id === target);
     if (
@@ -1515,7 +1515,7 @@ export class InstanceSession {
 
     const [tag] = reference;
     const scope = new AbortController();
-    const signal = AbortSignal.any([detail, service, session, status, stream, scope.signal]);
+    const signal = AbortSignal.any([detail, service, session, status, stream, scope.signal, ...(visit ? [visit] : [])]);
     this.taildropInboxRead = { tag, scope };
     const deadline = setTimeout(() => scope.abort(), 8000);
     const confirmed = () => this.tailscaleReadReferences.get(tag)?.unread === 0 &&
