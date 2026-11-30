@@ -99,11 +99,19 @@ async function installFixture(page: Page) {
             stop();
             controller.error(signal?.reason);
           };
+          const rejectStatus = () => {
+            stop();
+            controller.enqueue(Uint8Array.from(denied));
+            controller.close();
+          };
           stop = () => {
             clearInterval(timer);
             signal?.removeEventListener("abort", abort);
+            document.removeEventListener("credential-fixture-reject-status", rejectStatus);
           };
           signal?.addEventListener("abort", abort, { once: true });
+          if (method === "SubscribeStatus")
+            document.addEventListener("credential-fixture-reject-status", rejectStatus, { once: true });
         },
         cancel: () => stop(),
       });
@@ -209,13 +217,35 @@ function confirmEnable(dialog: Locator) {
   return dialog.getByRole("button", { name: "Enable and migrate", exact: true }).click();
 }
 
-async function seedInstances(page: Page, baseURL: string) {
+async function seedInstances(page: Page, baseURL: string, alphaRevision?: string) {
   await page.goto("/");
-  await page.evaluate((prefix) => localStorage.setItem("singdeck.profiles.v1", JSON.stringify([
-    { id: "alpha", name: "Alpha", endpoint: `${prefix}alpha`, mode: "native" },
+  await page.evaluate(({ prefix, revision }) => localStorage.setItem("singdeck.profiles.v1", JSON.stringify([
+    { id: "alpha", name: "Alpha", endpoint: `${prefix}alpha`, mode: "native", endpointRevision: revision },
     { id: "beta", name: "Beta", endpoint: `${prefix}beta`, mode: "native" },
-  ])), `${baseURL}${fixturePrefix}`);
+  ])), { prefix: `${baseURL}${fixturePrefix}`, revision: alphaRevision });
   await page.reload();
+}
+
+function storedCredentialId(page: Page, instance: Instance) {
+  return page.evaluate(({ name, instance }) => new Promise<string | undefined>((resolve, reject) => {
+    const open = indexedDB.open(name);
+    open.onupgradeneeded = () => open.transaction?.abort();
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const transaction = db.transaction("profile-credentials", "readonly");
+      const read = transaction.objectStore("profile-credentials").get("contents");
+      transaction.oncomplete = () => {
+        const records: Array<{ id: string; profileId: string }> | undefined = read.result?.records;
+        db.close();
+        resolve(records?.find(({ profileId }) => profileId === instance)?.id);
+      };
+      transaction.onabort = () => {
+        db.close();
+        reject(transaction.error);
+      };
+    };
+  }), { name: databaseName, instance });
 }
 
 test("checks an empty credential store while another tab holds the lock", async ({ page, context, baseURL }) => {
@@ -403,6 +433,83 @@ test("keeps per-instance credentials when a stale legacy form asks to forget one
   await selectInstance(page, "alpha");
   await useSavedCredential(page, "alpha");
 });
+
+for (const { cause, replace } of [
+  { cause: "disconnect", replace: false },
+  { cause: "authentication rejection", replace: false },
+  { cause: "disconnect", replace: true },
+]) {
+  const title = replace
+    ? "preserves a replacement credential when the original legacy workspace disconnects"
+    : `revokes the migrated credential after ${cause} in the original legacy workspace`;
+  test(title, async ({ page, context, baseURL }) => {
+    await seedInstances(page, baseURL!, "1".repeat(32));
+    const peer = await context.newPage();
+    const viewport = page.viewportSize();
+    if (viewport) await peer.setViewportSize(viewport);
+    await installFixture(peer);
+    // Finish the peer's startup before the original tab saves a credential.
+    await peer.goto("/#/instances");
+    await expect(peer.getByRole("button", { name: enableTitle, exact: true })).toBeVisible();
+
+    await manageInstances(page);
+    await selectInstance(page, "alpha");
+    await enterToken(page, "alpha");
+    expect(await databaseVersion(page)).toBe(1);
+    const legacyId = await page.evaluate((name) => localStorage.getItem(name)?.slice(1), databaseName);
+    expect(Boolean(legacyId)).toBe(true);
+    const versionRequests = (await fixtureRequests(page)).filter(({ method }) => method === "GetVersion");
+
+    expect(await fixtureRequests(peer)).toEqual([]);
+    const enable = await openEnableDialog(peer);
+    await confirmEnable(enable);
+    await expect(enable).toBeHidden();
+    await expect.poll(() => databaseVersion(peer)).toBe(2);
+    expect(await storedCredentialId(peer, "alpha") === legacyId).toBe(true);
+    await selectInstance(peer, "beta");
+    await enterToken(peer, "beta");
+    const betaId = await storedCredentialId(peer, "beta");
+    expect(Boolean(betaId) && betaId !== legacyId).toBe(true);
+    let replacementId: string | undefined;
+    if (replace) {
+      await manageInstances(peer);
+      await selectInstance(peer, "alpha");
+      await enterToken(peer, "alpha");
+      replacementId = await storedCredentialId(peer, "alpha");
+      expect(Boolean(replacementId) && replacementId !== legacyId).toBe(true);
+    }
+    await expect(connected(page)).toBeVisible();
+    expect((await fixtureRequests(page)).filter(({ method }) => method === "GetVersion")).toEqual(versionRequests);
+
+    if (cause === "disconnect") {
+      await page.getByRole("button", { name: "Current connection" }).click();
+      await page.getByRole("menuitem", { name: "Disconnect", exact: true }).click();
+      await expect(page.getByRole("button", { name: "Connect", exact: true })).toBeEnabled();
+    } else {
+      await page.evaluate(() => {
+        document.dispatchEvent(new CustomEvent("credential-fixture-reject-version", { detail: "alpha" }));
+        document.dispatchEvent(new Event("credential-fixture-reject-status"));
+      });
+      await expectVersionAdmission(page, "alpha", true);
+    }
+
+    await peer.goto("/?after-legacy-revocation");
+    await expect(connected(peer)).toBeVisible();
+    await expectVersionAdmission(peer, replace ? "alpha" : "beta");
+    expect(await storedCredentialId(peer, "beta") === betaId).toBe(true);
+    if (replace) {
+      expect(await storedCredentialId(peer, "alpha") === replacementId).toBe(true);
+      return;
+    }
+    await manageInstances(peer);
+    await openInstanceActions(peer, "alpha");
+    await expect(forgetOneAction(peer)).toHaveCount(0);
+    await peer.keyboard.press("Escape");
+    await selectInstance(peer, "alpha");
+    await expect(savedCredentialButton(peer)).toBeHidden();
+    expect((await fixtureRequests(peer)).some(({ instance }) => instance === "alpha")).toBe(false);
+  });
+}
 
 test("rejects a stale instance editor after its tab refreshes into per-instance storage", async ({ page, context, baseURL }) => {
   await seedInstances(page, baseURL!);
