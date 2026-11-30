@@ -902,9 +902,11 @@ for (const { revised, temporary, contended } of [
       Object.defineProperty(navigator.locks, "request", {
         value: (key: string, options: LockOptions | LockGrantedCallback<unknown>, callback?: LockGrantedCallback<unknown>) => {
           if (typeof options === "function") return request(key, options);
-          if (key === name && observeObserverLock && options.signal) {
-            options.signal.addEventListener("abort", () => {
-              if (document.documentElement.dataset.bindingPeerLock === "held") {
+          const signal = options.signal;
+          if (key === name && observeObserverLock && signal) {
+            signal.addEventListener("abort", () => {
+              if (signal.reason instanceof DOMException && signal.reason.name === "TimeoutError" &&
+                document.documentElement.dataset.bindingPeerLock === "held") {
                 observeObserverLock = false;
                 document.documentElement.dataset.observerLock = "expired";
               }
@@ -1001,6 +1003,8 @@ for (const { revised, temporary, contended } of [
       if (popup) {
         await expect(page.locator("html")).toHaveAttribute("data-binding-peer-lock", "held");
         await expect(page.locator("html")).toHaveAttribute("data-observer-lock", "expired", { timeout: 10_000 });
+        await expect(connected(page)).toBeVisible();
+        expect(await canceledStatusSubscriptions(page)).toEqual([]);
         await page.evaluate(() => document.dispatchEvent(new Event("credential-fixture-release-peer-lock")));
         await expect(page.locator("html")).toHaveAttribute("data-binding-peer-lock", "released");
       }
