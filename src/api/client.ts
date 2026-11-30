@@ -1,5 +1,6 @@
 import { createClient, type Client, type Transport } from "@connectrpc/connect";
 import { createGrpcWebTransport } from "@connectrpc/connect-web";
+import { limitTaildropResponse } from "./taildrop-transport";
 import { StartedService } from "@/proto/daemon/started_service_pb";
 
 export type SingBoxClient = Pick<
@@ -18,6 +19,9 @@ export type SingBoxClient = Pick<
   | "clearLogs"
   | "subscribeNotifications"
   | "subscribeTailscaleStatus"
+  | "subscribeTaildropInbox"
+  | "downloadTaildropFile"
+  | "deleteTaildropFile"
   | "subscribeUSBIPServerStatus"
   | "subscribeOpenConnectStatus"
   | "subscribeOpenVPNStatus"
@@ -86,13 +90,15 @@ export function createNativeClient(
         return next(request);
       },
     ],
-    fetch: (input, init) =>
-      (customFetch ?? globalThis.fetch)(input, {
+    fetch: async (input, init) => {
+      const response = await (customFetch ?? globalThis.fetch)(input, {
         ...init,
         credentials: "omit",
         redirect: "error",
         cache: "no-store",
-      }),
+      });
+      return limitTaildropResponse(input, response);
+    },
   });
   const deadlines: Transport = {
     unary: (method, signal, timeoutMs, header, input, context) =>

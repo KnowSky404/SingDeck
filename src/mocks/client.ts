@@ -417,6 +417,15 @@ export function createMockClient(control = new MockControl()): SingBoxClient {
     subscribeTailscaleStatus() {
       throw new ConnectError("Tailscale status requires a native instance", Code.Unimplemented);
     },
+    subscribeTaildropInbox() {
+      throw new ConnectError("Taildrop inbox requires a native instance", Code.Unimplemented);
+    },
+    downloadTaildropFile() {
+      throw new ConnectError("Taildrop download requires a native instance", Code.Unimplemented);
+    },
+    async deleteTaildropFile() {
+      throw new ConnectError("Taildrop deletion requires a native instance", Code.Unimplemented);
+    },
     async *subscribeNotifications(_, opts) {
       const signal = opts?.signal ?? new AbortController().signal;
       await delay(300, signal);
