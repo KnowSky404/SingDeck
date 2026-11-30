@@ -70,7 +70,9 @@ The repository publishes to [https://knowsky404.github.io/SingDeck/](https://kno
 
 Set **GitHub Actions** as the Pages source. The `github-pages` environment must allow release tags (`v*`) and the main branch. Verify the deployed package version and applicable smoke checks after publication. Relative assets and hash routes work under `/SingDeck/` and the built-in `/dashboard/` deployment. See [development](development.md) for PRE evidence and release recovery.
 
-For a real connection from Pages, use your own trusted HTTPS API and allow the exact CORS origin `https://knowsky404.github.io` (without `/SingDeck/`). Plain HTTP APIs may be blocked by mixed-content policy; private-network endpoints also depend on browser permissions. Tokens stay in browser memory by default. On a trusted device, choose **Remember this device** to reconnect automatically in the same browser profile. This requires HTTPS or loopback hosting and browser site storage. Disconnect from the workspace to forget the saved connection.
+For a real connection from Pages, use your own trusted HTTPS API and allow the exact CORS origin `https://knowsky404.github.io` (without `/SingDeck/`). Plain HTTP APIs may be blocked by mixed-content policy; private-network endpoints also depend on browser permissions. Tokens stay in browser memory by default. On a trusted device, choose **Remember this device** to reconnect automatically in the same browser profile. This requires HTTPS or loopback hosting and browser site storage.
+
+In a build with per-instance storage, use **Enable per-instance credentials** in **Instances** to move an eligible remembered credential. The last remembered instance opens automatically. To connect to another saved instance, select it and choose **Use saved credential**. Use an instance's **Forget saved credential** action to delete its record, or **Forget all saved credentials** to clear them for this browser origin. Disconnect revokes the credential owned by the current workspace. Older builds can connect manually after the upgrade. [Storage and recovery](architecture.md#profile-and-credential-boundaries)
 
 ## Install the dashboard
 
@@ -100,6 +102,7 @@ If force reload does not help, compare a private window and the server response.
 | Missing traffic/connections | Tracking capability unavailable; UI marks it explicitly |
 | Graph stops behind reverse proxy | Disable buffering and increase streaming timeout |
 | Reload asks for the token | Re-enter it and select **Remember this device**. Check browser site-data settings if the option was already enabled. |
+| The per-instance credential upgrade could not finish | Close other dashboard tabs on this origin, then reopen the enable dialog and confirm again. If this is an older dashboard build after successful migration, enter the token manually. |
 | API version unsupported | Only API 4 and stable core ≥1.14.0 are accepted; verify new versions before upgrading the gate |
 
 Local HTTP SDK/browser tests prove baseline transport, CORS, streaming and built-in hosting. They do **not** establish external VPS TLS/PNA correctness. Verify those policies in your target browser and network before using remote management. See [verification](verification.md).
