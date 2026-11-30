@@ -354,6 +354,14 @@ At `c08b35a`, two fresh Chromium 159.0.8154.6 contexts used the production app w
 
 In the 12,000-message case, browser dispatch through visible assertions took 167–329 ms per append. The live measurement window contained four long tasks with a maximum of 95 ms. The JS heap sample was 24.1 MiB without forced collection. These are single synthetic runs.
 
+### Reproducible synthetic log capacity
+
+Run `bun scripts/measure-log-capacity.ts` after the frozen install with pinned Playwright Chromium available. The [script](../scripts/measure-log-capacity.ts) builds a temporary production-mode app and supplies sequential synthetic ANSI messages through the explicit Demo adapter. The browser fixture permits app requests only to `127.0.0.1:15973`. Each fresh context starts with a 1,000-record reset. The larger cases add 1,000-record batches up to 10,000 and 12,000 records. The script checks the newest and older pages, the retained and evicted boundary records, exact search, and first display after switching back from Overview. One 12,000-record sample adds four paced 200-record batches and checks the new sequence and cap after each batch.
+
+The JSON report includes the source SHA, any benchmark-file edits, script, mock source and lockfile hashes, the fixture JS/CSS gzip size, and browser and host details. It records browser action-to-render durations through two animation frames, Chromium script, style and layout metrics, long tasks and unforced JavaScript heap samples. These local Demo measurements record observed timings and short foreground stability. Native log delivery uses the separate fixture below.
+
+At `a075901`, Bun 1.4.4 and Chromium 159.0.8154.6 at 1280 × 720 ran one warmup and two samples per input on a shared four-CPU Linux host. The fixture emitted 426,790 gzip bytes of JS and CSS. The three inputs retained 1,000, 2,000 and 2,000 records and mounted 200 rows per page. Across six measured samples, returning to Logs took 381–1,308 ms, exact search took 99–300 ms, and the longest observed task was 757 ms. The paced sample advanced to 12,800 delivered records over 8.2 seconds. Its five unforced JavaScript heap samples ranged from 12.0 to 21.7 MiB.
+
 ### Native high-volume log delivery
 
 At `f71339b`, Chromium 159.0.8154.6 (Playwright 1.65.1, 1280 × 720) loaded the production dashboard served by official sing-box 1.14.0/API 4 in a Linux loopback-only network namespace. The fixture opened and closed owned TCP connections in waves of eight. An independent native observer and the browser's decoded gRPC-Web response contained the same ordered live log sequence. The 200-connection checkpoint delivered 1,000 live records in 1.205 seconds. The 2,000-connection checkpoint delivered 10,000 in 11.493 seconds. Three initial reset-history records were counted separately.
