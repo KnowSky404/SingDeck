@@ -54,7 +54,8 @@ import {
   forgetVaultProfileUnderLock,
   markVaultCredentialRevoked,
   queueVaultCredentialRevocation,
-  readCredentialStorageModeUnderLock,
+  readCredentialStorageMode,
+  readCredentialStorageModeHint,
   readCredentialVault,
   rememberVaultCredential,
   reserveVaultCredentialUnderLock,
@@ -186,8 +187,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [connectionFormRevision, setConnectionFormRevision] = useState(0);
   const refreshCredentialStorage = useCallback((signal?: AbortSignal) => {
     const read = ++credentialRead.current;
-    return readCredentialVault(signal).then((current) => {
+    return readCredentialStorageModeHint(signal).then(async (mode) => {
       if (signal?.aborted || read !== credentialRead.current) return;
+      const current = mode === "per-profile" ? await readCredentialVault(signal) : undefined;
+      if (signal?.aborted || read !== credentialRead.current) return;
+      if (!current && (mode === "per-profile" || profileStorageMode.current === "per-profile"))
+        throw new Error(storageUnknown);
       if (current && profileStorageMode.current === "legacy") {
         profileStorageMode.current = "per-profile";
         setDisplayedStorageMode("per-profile");
@@ -260,7 +265,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const admitRosterMode = useCallback(async (expected: ProfileStorageMode, id: string, signal: AbortSignal) => {
     let actual: ProfileStorageMode;
     try {
-      actual = await readCredentialStorageModeUnderLock(signal);
+      actual = await readCredentialStorageMode(signal);
       isolatedTemporaryRoster.current = false;
     } catch (error) {
       signal.throwIfAborted();
@@ -464,10 +469,17 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (credentialStorage !== "legacy") return;
     const revoked = hasUnfinishedRevocation();
-    void finishForgettingConnection().catch(() => {
-      if (revoked && hasUnfinishedRevocation())
-        setStorageError((error) => error ?? forgetError);
-    });
+    if (!revoked && !getRememberedSelection()) return;
+    const scope = new AbortController();
+    void withProfileStorageLock(readCredentialStorageMode, scope.signal)
+      .then((mode) => {
+        if (mode === "legacy" && !scope.signal.aborted) return finishForgettingConnection();
+      })
+      .catch(() => {
+        if (!scope.signal.aborted && revoked && hasUnfinishedRevocation())
+          setStorageError((error) => error ?? forgetError);
+      });
+    return () => scope.abort();
   }, [credentialStorage]);
   useEffect(() => {
     if (!restoringSelection) return;
