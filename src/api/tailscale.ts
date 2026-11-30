@@ -133,16 +133,33 @@ function* privateLabelParts(value: string) {
   }
 }
 
+function appendIpv6Hextet(address: string, hextet: string) {
+  const nonzero = hextet.replace(/^0+/u, "");
+  if (!nonzero) return address;
+  return address ? `${address}-${nonzero}` : nonzero;
+}
+
 function hasIpv6Alias(words: readonly string[], knownAddresses: ReadonlySet<string>) {
   if (!knownAddresses.size) return false;
   for (let start = 0; start < words.length; start++) {
-    let address = "";
+    const first = words[start];
     const end = Math.min(start + 8, words.length);
-    for (let index = start; index < end && ipv6Hextet.test(words[index]); index++) {
-      const hextet = words[index].replace(/^0+/u, "");
-      if (!hextet) continue;
-      address = address ? `${address}-${hextet}` : hextet;
-      if (knownAddresses.has(address)) return true;
+    // Only the edges of an alias can be attached to other label text.
+    for (let length = 1; length <= Math.min(first.length, 4); length++) {
+      const suffix = first.slice(-length);
+      if (!ipv6Hextet.test(suffix)) break;
+      let address = appendIpv6Hextet("", suffix);
+      if (length === first.length && knownAddresses.has(address)) return true;
+      for (let index = start + 1; index < end; index++) {
+        const word = words[index];
+        for (let width = 1; width <= Math.min(word.length, 4); width++) {
+          const prefix = word.slice(0, width);
+          if (!ipv6Hextet.test(prefix)) break;
+          if (knownAddresses.has(appendIpv6Hextet(address, prefix))) return true;
+        }
+        if (!ipv6Hextet.test(word)) break;
+        address = appendIpv6Hextet(address, word);
+      }
     }
   }
   return false;
