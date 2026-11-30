@@ -331,6 +331,7 @@ const zh: Record<string, string> = {
   "Show all outbounds": "显示全部出站",
   "The reported outbound is unavailable.": "核心报告的出站不可用。",
   "Unknown outbound": "未知出站",
+  "{label} · Outbound {ordinal}": "{label} · 出站 {ordinal}",
   "Start time": "发起时间",
   "Status filter": "状态筛选",
   "All statuses": "全部状态",

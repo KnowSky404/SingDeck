@@ -705,6 +705,49 @@ describe("session lifecycle", () => {
     await expect(s.closeConnectionBatch({ ...snapshot, ids: ["active-0"] })).resolves.toMatchObject({ unsent: 1 });
     expect(closeConnection).not.toHaveBeenCalled();
   });
+  it("keeps outbound aliases through reordered resets and never reuses an evicted ordinal in the session", async () => {
+    vi.useFakeTimers();
+    const reset = (outbounds: string[]) => create(ConnectionEventsSchema, {
+      reset: true,
+      events: outbounds.map((outbound) => ({ id: outbound, connection: { id: outbound, outbound } })),
+    });
+    const full = Array.from({ length: CONNECTION_LIMIT }, (_, index) => `outbound-${index}`);
+    const s = session(undefined, {
+      ...createMockClient(),
+      async *subscribeConnections(_, options) {
+        const signal = options!.signal!;
+        yield reset(["alpha", "beta"]);
+        for (const outbounds of [["beta", "alpha"], ["beta", "gamma"], ["gamma", "alpha"], full, ["alpha"]]) {
+          await delay(500, signal);
+          yield reset(outbounds);
+        }
+        await delay(60_000, signal);
+      },
+    });
+    s.connect();
+    await vi.advanceTimersByTimeAsync(350);
+    const current = () => s.getSnapshot().connectionOutboundOrdinals;
+    const first = current();
+    expect(first.size).toBe(2);
+    const original = first.get("alpha");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(current()).toBe(first);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(current().get("beta")).toBe(first.get("beta"));
+    expect(current().get("gamma")).toBeGreaterThan(Math.max(...first.values()));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(current().get("alpha")).toBe(original);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(current().size).toBe(CONNECTION_LIMIT);
+    const highest = Math.max(...current().values());
+    await vi.advanceTimersByTimeAsync(500);
+    expect(current().get("alpha")).toBeGreaterThan(highest);
+    s.disconnect();
+    expect(current().size).toBe(0);
+    s.connect();
+    await vi.advanceTimersByTimeAsync(350);
+    expect(current()).toEqual(first);
+  });
   it.each(["reset", "closed"])("rejects stale published active rows after a pending %s", async (event) => {
     vi.useFakeTimers();
     const client = createMockClient();

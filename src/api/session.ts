@@ -208,6 +208,8 @@ export class InstanceSession {
   private nativeStatusAttempt?: AbortSignal;
   private nativeStatusRecovery?: { readyGeneration?: number };
   private detailChannel: DetailChannel = "connections";
+  private readonly connectionOutboundOrdinals = new Map<string, number>();
+  private nextConnectionOutboundOrdinal = 0;
   private clashModeProbe?: AbortSignal;
   private clashModeChange?: AbortController;
   private retainClosedOnResume = false;
@@ -331,12 +333,35 @@ export class InstanceSession {
     this.snapshot = {
       ...this.pending,
       version: this.visibleVersion?.display,
+      connectionOutboundOrdinals: this.pending.connections === this.snapshot.connections
+        ? this.snapshot.connectionOutboundOrdinals
+        : this.observeConnectionOutboundOrdinals(this.pending.connections),
       connectionTraffic: this.connectionTraffic.snapshot(),
       serviceActionsReady: this.canRunServiceAction(),
       topologyGeneration: this.topologyGeneration,
       detailChannel: this.detailChannel,
     };
     this.listeners.forEach((listener) => listener());
+  }
+  private observeConnectionOutboundOrdinals(connections: Snapshot["connections"]) {
+    const current = new Map<string, number>();
+    for (const { outbound } of connections.values()) {
+      if (current.has(outbound)) continue;
+      const ordinal = this.connectionOutboundOrdinals.get(outbound) ?? ++this.nextConnectionOutboundOrdinal;
+      this.connectionOutboundOrdinals.set(outbound, ordinal);
+      current.set(outbound, ordinal);
+    }
+    // Retain aliases across resets until the bounded registry needs their space.
+    for (const tag of this.connectionOutboundOrdinals.keys()) {
+      if (this.connectionOutboundOrdinals.size <= CONNECTION_LIMIT) break;
+      if (!current.has(tag)) this.connectionOutboundOrdinals.delete(tag);
+    }
+    const previous = this.snapshot.connectionOutboundOrdinals;
+    if (previous.size !== current.size) return current;
+    for (const [tag, ordinal] of current) {
+      if (previous.get(tag) !== ordinal) return current;
+    }
+    return previous;
   }
   private appendLocalNotification(kind: LocalNotification) {
     this.pending.notifications = this.setNotificationHistory(receiveLocalNotification(
@@ -370,6 +395,8 @@ export class InstanceSession {
   };
   disconnect = () => {
     this.controller?.abort();
+    this.connectionOutboundOrdinals.clear();
+    this.nextConnectionOutboundOrdinal = 0;
     this.versionReads.clear();
     this.resetTaildrop();
     this.notificationHistory = [];

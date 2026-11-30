@@ -76,12 +76,47 @@ test("withholds the outbound action for unsafe labels on live connections", asyn
   for (const [id, tag] of Object.entries(sourceTags)) {
     await expect(page.getByRole("button", { name: `Close ${id}`, exact: true })).toBeEnabled();
     await page.getByRole("button", { name: `Details for ${id}`, exact: true }).click();
-    await expect(dialog.getByText(tag, { exact: true })).toBeVisible();
+    await expect(dialog.getByText(tag.replace("\u200B", ""), { exact: true })).toBeVisible();
     await expect(dialog.getByRole("button", { name: "View reported outbound", exact: true })).toHaveCount(0);
     await expect(page).toHaveURL(/#\/connections$/);
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
   }
+});
+
+test("uses distinct safe aliases for colliding connection outbound labels", async ({ page, isMobile }) => {
+  if (isMobile) await page.setViewportSize({ width: 320, height: 740 });
+  const aliases = { "mock-1": " Test relay", "mock-2": "Test\u2060 relay" };
+  await provideDemoInventory(page, "exact", aliases);
+  await page.goto("/");
+  await connectDemo(page);
+  await page.getByRole("link", { name: "Connections", exact: true }).first().click();
+  const table = page.locator(".connection-table");
+  const closeOne = table.getByRole("button", { name: "Close mock-1", exact: true });
+  const closeTwo = table.getByRole("button", { name: "Close mock-2", exact: true });
+  const row = (id: string) => table.getByRole("row").filter({
+    has: page.getByRole("button", { name: `Details for ${id}`, exact: true }),
+  });
+  const label = /^Test relay · Outbound \[#\d+\]$/;
+  await expect(row("mock-1").getByText(label)).toBeVisible();
+  await expect(row("mock-2").getByText(label)).toBeVisible();
+  const firstLabel = await row("mock-1").getByText(label).textContent();
+  const secondLabel = await row("mock-2").getByText(label).textContent();
+  expect(firstLabel).not.toBe(secondLabel);
+  expect(await table.textContent()).not.toContain("\u2060");
+
+  const search = page.getByRole("textbox", { name: "Search connections", exact: true });
+  await search.fill(secondLabel!);
+  await expect(closeOne).toHaveCount(0);
+  await expect(closeTwo).toBeEnabled();
+  await search.clear();
+  const filter = page.getByRole("combobox", { name: "Outbound filter", exact: true });
+  await filter.click();
+  await page.getByRole("option", { name: firstLabel!, exact: true }).click();
+  await expect(closeTwo).toHaveCount(0);
+  await expect(closeOne).toBeEnabled();
+  await closeOne.click();
+  await expect(closeOne).toHaveCount(0);
 });
 
 async function connectDemo(page: Page) {

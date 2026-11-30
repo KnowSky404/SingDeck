@@ -14,7 +14,7 @@ import {
 import { isLogSourceEndpoint } from "@/features/logs/log-source";
 import { bytes } from "@/lib/format";
 import type { Connection } from "@/proto/daemon/started_service_pb";
-import { redactNativeConnectionText } from "@/lib/native-connection-text";
+import { projectNativeConnectionText, redactNativeConnectionText } from "@/lib/native-connection-text";
 import { observeConnectionRates, type ConnectionRateMeasurement } from "./observed-rates";
 import { hasConnectionIntervalDelta } from "./traffic";
 
@@ -86,7 +86,7 @@ export function ConnectionInspector({
             {record ? (
               <>
                 <span className="min-w-0 truncate">
-                  {redactNativeConnectionText(
+                  {projectNativeConnectionText(
                     record.domain || record.destination,
                     (value) => session.redactText(value),
                   ) || t("Unavailable")}
@@ -144,7 +144,7 @@ function ConnectionDetails({ connectionId, record, current, onInspectOutbound, o
   }), [language]);
   const [feedback, setFeedback] = useState("");
   const safe = (value: string | undefined) =>
-    value ? redactNativeConnectionText(value, (text) => session.redactText(text)) : null;
+    value ? projectNativeConnectionText(value, (text) => session.redactText(text)) || null : null;
   const inbound = safe(record.inbound);
   const source = safe(record.source);
   const destination = safe(record.destination);

@@ -75,6 +75,7 @@ export interface Snapshot {
   logs: LogEntry[];
   notifications: NotificationEntry[];
   connections: ReadonlyMap<string, Connection>;
+  connectionOutboundOrdinals: ReadonlyMap<string, number>;
   connectionGeneration: number;
   connectionOverflow: boolean;
   connectionTraffic: ConnectionTrafficObservation;
@@ -91,6 +92,7 @@ export const initialSnapshot = (): Snapshot => ({
   logs: [],
   notifications: [],
   connections: new Map(),
+  connectionOutboundOrdinals: new Map(),
   connectionGeneration: 0,
   connectionOverflow: false,
   connectionTraffic: { observedTotal: { uplink: 0n, downlink: 0n }, samples: [], interrupted: false },
