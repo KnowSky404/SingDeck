@@ -136,6 +136,33 @@ it("withholds compressed and padded IPv6 forms after an address is observed", ()
   expect(register).not.toHaveBeenCalled();
 });
 
+it("filters complete observed IPv6 aliases attached to both edges of labels", () => {
+  const privacy = new TailscaleTopologyPrivacy();
+  const aliases = ["edgefd7a-115c-a1e0-0022device", "edgefd7a-115c-a1e0--22device"];
+  const similar = "edgefd7a-115c-a1e1-0022device";
+  const endpoints = [...aliases, similar].map((endpointTag) => create(TailscaleEndpointStatusSchema, {
+    endpointTag, backendState: "Running", canShareFiles: true, unreadFileCount: 2,
+  }));
+  const register = vi.fn(() => 73);
+  expect(tailscaleEndpoints(endpoints, redact, register, privacy).map(({ tag, taildropReadTarget }) =>
+    ({ tag, taildropReadTarget }))).toEqual([...aliases, similar].map((tag) => ({ tag, taildropReadTarget: 73 })));
+  register.mockClear();
+
+  const report = create(TailscaleEndpointStatusSchema, {
+    backendState: "Running", self: { tailscaleIPs: ["fd7a:115c:a1e0::22"] },
+    userGroups: [{ peers: [...aliases, similar].map((hostName) => ({ hostName })) }],
+  });
+  const expected = [
+    ...aliases.map(() => ({ tag: "[redacted]", state: "Running" })),
+    { tag: similar, state: "Running", unreadFileCount: 2, taildropReadTarget: 73 },
+  ];
+  const [row, ...targets] = tailscaleEndpoints([report, ...endpoints], redact, register, privacy);
+  expect(row.topology?.groups[0].peers.map(({ name }) => name)).toEqual([undefined, undefined, similar]);
+  expect(targets).toEqual(expected);
+  expect(tailscaleEndpoints(endpoints, redact, register, privacy)).toEqual(expected);
+  expect(register.mock.calls).toEqual([[similar, 2], [similar, 2]]);
+});
+
 it("preserves an ordinary exact mark target alongside official login and filters the private URL parts", () => {
   const privacy = new TailscaleTopologyPrivacy();
   const login = create(TailscaleEndpointStatusSchema, {
