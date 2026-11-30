@@ -40,6 +40,7 @@ import {
   type Snapshot,
 } from "./state";
 import type { Profile } from "@/features/instances/profiles";
+import { tailscaleEndpoints } from "./tailscale";
 import { isVpnProtocol, projectVpnStatus } from "./vpn-status";
 import {
   dismissNotification,
@@ -127,12 +128,18 @@ const streamCapabilities: Partial<Record<Channel, CapabilityName>> = {
   status: "runtimeMonitoring",
   notifications: "notifications",
   usbip: "usbip",
+  tailscale: "tailscale",
   openconnect: "openconnect",
   openvpn: "openvpn",
 };
 
-const unloadedNativeStatus = { usbip: false, openconnect: false, openvpn: false };
-const clearedNativeStatusErrors = { usbip: undefined, openconnect: undefined, openvpn: undefined };
+const unloadedNativeStatus = { usbip: false, tailscale: false, openconnect: false, openvpn: false };
+const clearedNativeStatusErrors = { usbip: undefined, tailscale: undefined, openconnect: undefined, openvpn: undefined };
+const clearedEndpointStatus = { tailscaleEndpoints: undefined, vpnStatus: undefined };
+
+function requiresEndpointReadiness(channel: Channel) {
+  return channel === "tailscale" || isVpnProtocol(channel);
+}
 
 function usesServiceDetailScope(channel: DetailChannel) {
   return channel === "outbounds" || channel === "clashMode" || isNativeStatusChannel(channel);
@@ -264,8 +271,9 @@ export class InstanceSession {
       this.pending.usbipServers = undefined;
       this.pending.loaded = { ...this.pending.loaded, usbip: false };
     }
-    if (isVpnProtocol(this.detailChannel) && !this.canReadVpnStatus()) {
+    if (requiresEndpointReadiness(this.detailChannel) && !this.canReadEndpointStatus()) {
       this.detailScope?.abort();
+      this.pending.tailscaleEndpoints = undefined;
       this.pending.vpnStatus = undefined;
       if (this.pending.loaded[this.detailChannel]) {
         this.pending.loaded = { ...this.pending.loaded, [this.detailChannel]: false };
@@ -384,7 +392,7 @@ export class InstanceSession {
       !this.revalidation && this.serviceRecoveryGeneration === undefined && !this.checkingBoot
     );
   }
-  private canReadVpnStatus() {
+  private canReadEndpointStatus() {
     return this.profile.mode === "native" && !this.pending.authenticationFailed && this.canRunServiceAction();
   }
   private interruptDiagnostic() {
@@ -410,7 +418,7 @@ export class InstanceSession {
       clashModeOptions: undefined,
       currentClashMode: undefined,
       usbipServers: undefined,
-      vpnStatus: undefined,
+      ...clearedEndpointStatus,
       ...(!keepWarnings && { warnings: undefined }),
       ...(!keepWarningRead && { checkingWarnings: undefined }),
       capabilities: {
@@ -453,7 +461,7 @@ export class InstanceSession {
     this.update({
       outbounds: undefined,
       usbipServers: undefined,
-      vpnStatus: undefined,
+      ...clearedEndpointStatus,
       loaded: { ...this.pending.loaded, connections: false, outbounds: false, clashMode: false, notifications: false, ...unloadedNativeStatus },
       streamErrors: {
         ...this.pending.streamErrors,
@@ -471,7 +479,7 @@ export class InstanceSession {
     if (!parent || parent.aborted || !this.streamsStarted) return;
     const channel = this.detailChannel;
     if (channel === "usbip" && this.pending.phase === "error") return;
-    if (isVpnProtocol(channel) && !this.canReadVpnStatus()) return;
+    if (requiresEndpointReadiness(channel) && !this.canReadEndpointStatus()) return;
     const service = usesServiceDetailScope(channel) ? this.serviceReadsScope?.signal : parent;
     if (!service || service.aborted) return;
     // Keep a request slot free on native HTTP/1.1 origins with a six-socket limit.
@@ -868,7 +876,7 @@ export class InstanceSession {
     if (this.warningsScope) this.retryWarningsAfterCurrent = true;
     if (!this.serviceReadsScope) void this.refreshServiceReads(parent);
     else {
-      if (isVpnProtocol(this.detailChannel) && this.detailScope?.signal.aborted !== false)
+      if (requiresEndpointReadiness(this.detailChannel) && this.detailScope?.signal.aborted !== false)
         this.startDetailStream();
       if (!this.warningsScope && this.warningReadNeedsRetry()) void this.refreshWarnings();
     }
@@ -887,11 +895,12 @@ export class InstanceSession {
       clashModeOptions: undefined,
       currentClashMode: undefined,
       usbipServers: undefined,
-      vpnStatus: undefined,
+      ...clearedEndpointStatus,
       capabilities: {
         ...this.pending.capabilities,
         clashMode: { status: "unknown" },
         usbip: { status: "unknown" },
+        tailscale: { status: "unknown" },
         openconnect: { status: "unknown" },
         openvpn: { status: "unknown" },
       },
@@ -1086,6 +1095,8 @@ export class InstanceSession {
                 this.cancelRevalidation();
                 void this.recoverServiceReads(parentSignal);
               } else if (recovering) {
+                // The recovered lifecycle cannot reuse metadata started before the gap.
+                this.cancelRevalidation();
                 this.requireFreshTopology();
                 void this.recoverServiceReads(parentSignal);
               }
@@ -1142,13 +1153,20 @@ export class InstanceSession {
               })),
             });
           }
+        } else if (channel === "tailscale") {
+          if (!this.canReadEndpointStatus()) return;
+          for await (const { endpoints } of this.client.subscribeTailscaleStatus({}, options)) {
+            if (parentSignal.aborted || !this.canReadEndpointStatus()) return;
+            received();
+            this.update({ tailscaleEndpoints: tailscaleEndpoints(endpoints, (value) => this.redactText(value)) });
+          }
         } else if (isVpnProtocol(channel)) {
-          if (!this.canReadVpnStatus()) return;
+          if (!this.canReadEndpointStatus()) return;
           const updates = channel === "openconnect"
             ? this.client.subscribeOpenConnectStatus({}, options)
             : this.client.subscribeOpenVPNStatus({}, options);
           for await (const { endpoints } of updates) {
-            if (parentSignal.aborted || !this.canReadVpnStatus()) return;
+            if (parentSignal.aborted || !this.canReadEndpointStatus()) return;
             received();
             this.update({ vpnStatus: projectVpnStatus(endpoints, (value) => this.redactText(value)) });
           }
@@ -1271,7 +1289,7 @@ export class InstanceSession {
             }),
             ...((isNativeStatusChannel(channel) || channel === "service") && {
               usbipServers: undefined,
-              vpnStatus: undefined,
+              ...clearedEndpointStatus,
               loaded: { ...this.pending.loaded, ...unloadedNativeStatus },
             }),
             ...(channel === "connections" && {

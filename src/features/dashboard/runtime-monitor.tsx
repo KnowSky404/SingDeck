@@ -22,6 +22,7 @@ const streamLabels: Record<Channel, string> = {
   outbounds: "Outbound inventory",
   clashMode: "Clash Mode",
   usbip: "USB/IP server status",
+  tailscale: "Tailscale endpoint status",
   openconnect: "OpenConnect",
   openvpn: "OpenVPN",
   notifications: "Notifications",

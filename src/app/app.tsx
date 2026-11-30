@@ -67,6 +67,7 @@ const Diagnostics = lazy(() => import("@/features/diagnostics/page"));
 const ConfigurationHealth = lazy(() => import("@/features/diagnostics/health"));
 const SettingsPage = lazy(() => import("@/features/settings/page"));
 const USBIPStatus = lazy(() => import("@/features/settings/usbip"));
+const TailscaleStatus = lazy(() => import("@/features/settings/tailscale"));
 const VPNStatus = lazy(() => import("@/features/settings/vpn"));
 const Notifications = lazy(() => import("@/features/notifications/page"));
 const InstancesPage = lazy(() => import("@/features/instances/page"));
@@ -407,20 +408,26 @@ export default function App() {
     window.scrollTo(0, 0);
   }, [path]);
   const nativeWorkspace = nativeWorkspaceOpen ? session : undefined;
-  const [route, setRoute] = useState({ path, nativeWorkspace, restoreVpnFocus: false });
+  const [route, setRoute] = useState<{
+    path: string;
+    nativeWorkspace?: InstanceSession;
+    restoreStatusFocus?: "vpn" | "tailscale";
+  }>({ path, nativeWorkspace });
   if (route.path !== path || route.nativeWorkspace !== nativeWorkspace) {
     setRoute({
       path,
       nativeWorkspace,
-      restoreVpnFocus: path === "/settings" && nativeWorkspace !== undefined &&
-        route.nativeWorkspace === nativeWorkspace && vpnProtocolFor(route.path) !== undefined,
+      restoreStatusFocus: path === "/settings" && nativeWorkspace && route.nativeWorkspace === nativeWorkspace
+        ? route.path === "/settings/tailscale" ? "tailscale" : vpnProtocolFor(route.path) ? "vpn" : undefined
+        : undefined,
     });
   }
   const vpnProtocol = vpnProtocolFor(path);
-  const vpnRuntimeDenied = nativeWorkspace && vpnProtocol && !snapshot.authenticationFailed &&
+  const showTailscale = path === "/settings/tailscale";
+  const endpointRuntimeDenied = nativeWorkspace && (vpnProtocol || showTailscale) && !snapshot.authenticationFailed &&
     snapshot.error === authenticationErrorMessage && snapshot.streamErrors.status === authenticationErrorMessage;
   const nativeStatus = nativeWorkspace
-    ? path === "/settings/usbip" ? "usbip" : vpnProtocol
+    ? path === "/settings/usbip" ? "usbip" : showTailscale ? "tailscale" : vpnProtocol
     : undefined;
   const canRetainGroupExpansion = workspaceOpen && !snapshot.authenticationFailed;
   const freshGroups = snapshot.streamErrors.groups ? undefined : snapshot.groups;
@@ -583,7 +590,7 @@ export default function App() {
           <WorkspaceControls connection />
         </header>
         <main id="main-content" tabIndex={-1}>
-          {snapshot.error && !vpnRuntimeDenied && (
+          {snapshot.error && !endpointRuntimeDenied && (
             <Notice
               title={
                 snapshot.phase === "reconnecting"
@@ -662,8 +669,10 @@ export default function App() {
                 <Diagnostics key={pageKey} routeKind={diagnosticTool} />
               ) : vpnProtocol ? (
                 <VPNStatus key={pageKey} protocol={vpnProtocol} />
+              ) : showTailscale ? (
+                <TailscaleStatus key={pageKey} />
               ) : path === "/settings" ? (
-                <SettingsPage key={pageKey} restoreVpnFocus={route.restoreVpnFocus} />
+                <SettingsPage key={pageKey} restoreStatusFocus={route.restoreStatusFocus} />
               ) : Page ? (
                 <Page key={pageKey} />
               ) : (

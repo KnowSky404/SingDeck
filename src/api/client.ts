@@ -17,6 +17,7 @@ export type SingBoxClient = Pick<
   | "subscribeLog"
   | "clearLogs"
   | "subscribeNotifications"
+  | "subscribeTailscaleStatus"
   | "subscribeUSBIPServerStatus"
   | "subscribeOpenConnectStatus"
   | "subscribeOpenVPNStatus"

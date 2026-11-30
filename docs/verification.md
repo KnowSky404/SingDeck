@@ -111,6 +111,12 @@ The synthetic Chromium suite uses one origin and two browser tabs to verify that
 
 The official sing-box 1.14.0 loopback browser suite exercises the built-in dashboard and the existing single remembered connection slot. Switching to a second roster entry without opting in preserves the independently scoped remembered connection. The slot remains usable on a fresh visit. A denied roster edit preserves the saved binding, and a successful endpoint edit prevents the previous record from restoring. [Native browser tests](../e2e/native.spec.ts)
 
+## Phase 4 — Tailscale endpoint status
+
+The stock sing-box 1.14.0/API 4 core ran in a disposable container with only loopback. Authenticated gRPC-Web reported an empty list without an endpoint and a named `NeedsLogin` endpoint with a fresh state directory, no assigned IPs and no peers. The core rejected an incorrect Bearer in both cases. The loopback control listener received no requests. The bundled SingDeck SDK and session also observed both reports, published only the projected state and canceled the detail stream on exit.
+
+The production-preview Chromium regression uses separate synthetic gRPC-Web responses on desktop and 320 px emulated mobile. It checks on-demand subscription, configured and empty reports, unsupported status, absence of private native fields in the UI, keyboard focus and subscription cancellation. Session regressions verify that runtime and service recovery wait for compatible metadata and current status before reopening, and that a scoped credential denial cannot clear the primary credential without primary confirmation. [Browser regression](../e2e/tailscale-status.spec.ts) · [Session regressions](../tests/tailscale-status.test.ts)
+
 ## Phase 4 — Taildrop inbox and download
 
 An official sing-box 1.14.0/API 4 Linux fixture ran in a loopback-only network namespace. Its named Tailscale endpoint stayed in `NeedsLogin` with zero peers while the authenticated HTTP gRPC-Web inbox stream reported one preseeded completed file. The reported name, size and modification time matched the file.

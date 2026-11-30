@@ -19,6 +19,7 @@ import {
 } from "@/proto/daemon/started_service_pb";
 import type { RuntimeObservation } from "./runtime";
 import { isVpnProtocol, type VpnProtocol, type VpnStatus } from "./vpn-status";
+import type { TailscaleEndpoint } from "./tailscale";
 import type { ConnectionTrafficObservation } from "./connection-traffic";
 
 export const LOG_LIMIT = 2000;
@@ -30,11 +31,12 @@ export interface LogEntry {
   message: string;
   text: string;
 }
-export type DetailChannel = "connections" | "outbounds" | "clashMode" | "notifications" | "usbip" | VpnProtocol;
+type NativeStatusChannel = "usbip" | "tailscale" | VpnProtocol;
+export type DetailChannel = "connections" | "outbounds" | "clashMode" | "notifications" | NativeStatusChannel;
 export type Channel = "service" | "status" | "groups" | "logs" | DetailChannel;
 
-export function isNativeStatusChannel(channel: Channel): channel is "usbip" | VpnProtocol {
-  return channel === "usbip" || isVpnProtocol(channel);
+export function isNativeStatusChannel(channel: Channel): channel is NativeStatusChannel {
+  return channel === "usbip" || channel === "tailscale" || isVpnProtocol(channel);
 }
 
 export interface Snapshot {
@@ -55,6 +57,7 @@ export interface Snapshot {
   currentClashMode?: string;
   changingClashMode?: boolean;
   usbipServers?: { tag: string; deviceCount: number; attachedCount: number }[];
+  tailscaleEndpoints?: TailscaleEndpoint[];
   vpnStatus?: VpnStatus;
   capabilities: Capabilities;
   warnings?: DeprecatedWarning[];
