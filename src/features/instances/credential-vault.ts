@@ -319,6 +319,13 @@ export function readCredentialVault(signal?: AbortSignal): Promise<VaultState | 
   return withVaultLock(readCredentialVaultUnderLock, signal);
 }
 
+export function readCredentialVaultAfterLock(signal: AbortSignal): Promise<VaultState | undefined> {
+  if (!canRememberConnection()) return Promise.reject(storageFailure());
+  return navigator.locks.request(databaseName, { signal }, () =>
+    readCredentialVaultUnderLock(AbortSignal.any([signal, AbortSignal.timeout(3000)])),
+  );
+}
+
 function legacySelection() {
   const marker = localStorage.getItem(databaseName);
   if (!marker || !/^[+?~]/u.test(marker)) return;
