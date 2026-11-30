@@ -8,6 +8,7 @@ import {
   type Group,
   type GroupItem,
 } from "@/proto/daemon/started_service_pb";
+import { GrpcWebResponseLimitError } from "./bounded-grpc-web";
 import { normalizeBearerToken, redactSecret, type SingBoxClient } from "./client";
 import {
   capabilityFailure,
@@ -53,7 +54,7 @@ import {
   type TaildropReference,
 } from "./taildrop";
 import { projectUSBIPServers } from "./usbip-status";
-import { tailscaleEndpoints } from "./tailscale";
+import { createTailscaleLabelRedactor, hasUnnamedHeadingCollision, tailscaleEndpoints, TailscaleTopologyPrivacy } from "./tailscale";
 import { isVpnProtocol, projectVpnStatus } from "./vpn-status";
 import {
   dismissNotification,
@@ -236,11 +237,12 @@ export class InstanceSession {
   private retryWarningsAfterCurrent = false;
   private diagnosticScope?: AbortController;
   private connectionBatch?: ConnectionBatchGeneration & { scope: AbortController };
+  private readonly tailscaleTopologyPrivacy = new TailscaleTopologyPrivacy();
 
   private tailscaleReadSequence = 0;
   private tailscaleReadScope?: AbortSignal;
   private tailscaleReadReferences = new Map<string, { id: number; unread: number }>();
-  private taildropInboxRead?: { tag: string; scope: AbortController };
+  private taildropInboxRead?: { tag: string; getUnnamedHeading: () => string; scope: AbortController };
   private taildropTag = "";
   private taildropInboxScope?: AbortSignal;
   private taildropSequence = 0;
@@ -259,6 +261,7 @@ export class InstanceSession {
   );
 
   private readonly secret: string;
+  private readonly redactTailscaleLabel: (value: string) => string;
 
   constructor(
     readonly client: SingBoxClient,
@@ -266,6 +269,7 @@ export class InstanceSession {
     secret = "",
   ) {
     this.secret = normalizeBearerToken(secret);
+    this.redactTailscaleLabel = createTailscaleLabelRedactor(this.secret, (value) => this.redactText(value));
   }
   getSnapshot = () => this.snapshot;
   hasActiveNativeTransport() {
@@ -424,6 +428,7 @@ export class InstanceSession {
     this.nextConnectionOutboundOrdinal = 0;
     this.versionReads.clear();
     this.resetTailscaleReadTargets();
+    this.tailscaleTopologyPrivacy.clear();
     this.taildropSenderIDs.clear();
     this.taildropSenderIDsOverflowed = false;
     this.resetTaildrop();
@@ -1396,9 +1401,9 @@ export class InstanceSession {
         const error = reason instanceof ConnectError || reason instanceof CompatibilityError
           ? reason
           : caught;
-        const message =
-          error instanceof CompatibilityError
-            ? error.message
+        const tailscaleOverLimit = channel === "tailscale" && error instanceof GrpcWebResponseLimitError;
+        const message = error instanceof CompatibilityError ? error.message
+          : tailscaleOverLimit ? "Tailscale status exceeded the dashboard's response size limit."
             : describeError(error);
         const capability = streamCapabilities[channel];
         if (capability) this.setCapability(capability, capabilityFailure(error));
@@ -1422,6 +1427,7 @@ export class InstanceSession {
         const retry =
           this.profile.preferences.autoReconnect &&
           canRetry(error) &&
+          !tailscaleOverLimit &&
           !(error instanceof CompatibilityError);
         if (channel === "status" && native)
           this.nativeStatusRecovery = retry ? {} : undefined;
@@ -1494,22 +1500,35 @@ export class InstanceSession {
     this.taildropInboxRead = undefined;
   }
 
+  hasCurrentUnnamedTailscaleHeadingCollision(tag: string, unnamedHeading: string) {
+    return hasUnnamedHeadingCollision(this.snapshot.tailscaleEndpoints, tag, unnamedHeading) ||
+      hasUnnamedHeadingCollision(this.pending.tailscaleEndpoints, tag, unnamedHeading);
+  }
+
+  revalidateTailscaleActionHeadings() {
+    const action = this.taildropInboxRead;
+    if (action && this.hasCurrentUnnamedTailscaleHeadingCollision(action.tag, action.getUnnamedHeading()))
+      action.scope.abort();
+  }
+
   private applyTailscaleStatus(endpoints: readonly TailscaleEndpointStatus[], signal: AbortSignal) {
     if (this.tailscaleReadScope !== signal) this.resetTailscaleReadTargets();
     this.tailscaleReadScope = signal;
     const references = new Map<string, { id: number; unread: number }>();
-    const rows = tailscaleEndpoints(endpoints, (value) => this.redactText(value), (tag, unread) => {
+    const rows = tailscaleEndpoints(endpoints, this.redactTailscaleLabel, (tag, unread) => {
       const previous = this.tailscaleReadReferences.get(tag);
       const reference = previous?.unread === unread ? previous : { id: ++this.tailscaleReadSequence, unread };
       references.set(tag, reference);
       return reference.id;
-    });
+    }, this.tailscaleTopologyPrivacy);
     this.tailscaleReadReferences = references;
-    if (this.taildropInboxRead && !references.has(this.taildropInboxRead.tag)) this.taildropInboxRead.scope.abort();
+    const action = this.taildropInboxRead;
+    if (action && (!references.has(action.tag) || hasUnnamedHeadingCollision(rows, action.tag, action.getUnnamedHeading())))
+      action.scope.abort();
     this.update({ tailscaleEndpoints: rows });
   }
 
-  markTaildropInboxRead = async (target: number, expectedUnread: number, visit?: AbortSignal):
+  markTaildropInboxRead = async (target: number, expectedUnread: number, getUnnamedHeading: () => string, visit?: AbortSignal):
     Promise<"read" | "unconfirmed" | "unavailable" | "failed" | "stale"> => {
     const detail = this.detailScope?.signal;
     const service = this.serviceReadsScope?.signal;
@@ -1530,12 +1549,17 @@ export class InstanceSession {
     ) return "stale";
 
     const [tag] = reference;
+    const headingCollision = () => {
+      const unnamedHeading = getUnnamedHeading();
+      return !unnamedHeading || this.hasCurrentUnnamedTailscaleHeadingCollision(tag, unnamedHeading);
+    };
+    if (headingCollision()) return "stale";
     const scope = new AbortController();
     const signal = AbortSignal.any([detail, service, session, status, stream, scope.signal, ...(visit ? [visit] : [])]);
-    this.taildropInboxRead = { tag, scope };
+    this.taildropInboxRead = { tag, getUnnamedHeading, scope };
     const deadline = setTimeout(() => scope.abort(), 8000);
     const confirmed = () => this.tailscaleReadReferences.get(tag)?.unread === 0 &&
-      this.snapshot.tailscaleEndpoints?.some((row) => row.tag === tag && row.unreadFileCount === 0) === true;
+      this.snapshot.tailscaleEndpoints?.some((row) => row.tag === tag && row.unreadFileCount === 0) === true && !headingCollision();
     try {
       signal.throwIfAborted();
       await this.runUnary((options) => this.client.markTaildropInboxRead({ endpointTag: tag }, {

@@ -1,14 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { authenticationErrorMessage } from "@/api/errors";
 import type { InstanceSession } from "@/api/session";
 import type { Snapshot } from "@/api/state";
-import { TAILSCALE_ENDPOINT_LIMIT, tailscaleStateLabels } from "@/api/tailscale";
+import { hasUnnamedHeadingCollision, TAILSCALE_ENDPOINT_LIMIT, tailscaleStateLabels, type TailscaleTopology } from "@/api/tailscale";
 import { useWorkspace } from "@/app/context";
 import { Notice, Panel } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import {
   Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import type { Translate } from "@/lib/i18n";
 import { ServiceStatus_Type } from "@/proto/daemon/started_service_pb";
 
 const tailscaleStatusHash = "#/settings/tailscale";
@@ -23,29 +25,93 @@ const inboxReadMessages = {
 } as const;
 
 type InboxReadSelection = { session: InstanceSession; target: number; unread: number; tag: string };
-type InboxReadFeedback = { session: InstanceSession; status: keyof typeof inboxReadMessages };
+type PendingInboxRead = { session: InstanceSession; status: "pending"; tag: string; visit: AbortController };
+type InboxReadFeedback = PendingInboxRead | {
+  session: InstanceSession; status: Exclude<keyof typeof inboxReadMessages, "pending">; tag?: string;
+};
 
-function hasCurrentInboxReadTarget(snapshot: Snapshot, { target, unread }: InboxReadSelection) {
+function hasCurrentInboxReadTarget(snapshot: Snapshot, { target, unread, tag }: InboxReadSelection, unnamedHeading: string) {
   return snapshot.detailChannel === "tailscale" && snapshot.serviceActionsReady &&
     !snapshot.authenticationFailed && !snapshot.streamErrors.status && !snapshot.streamErrors.tailscale &&
+    !hasUnnamedHeadingCollision(snapshot.tailscaleEndpoints, tag, unnamedHeading) &&
     snapshot.tailscaleEndpoints?.some(({ taildropReadTarget, unreadFileCount }) =>
       taildropReadTarget === target && unreadFileCount === unread);
 }
 
+function Topology({ topology, t }: { topology: TailscaleTopology; t: Translate }) {
+  const [query, setQuery] = useState("");
+  const term = query.trim().toLowerCase();
+  const { self, exit, groups, limited } = topology;
+  const visibleGroups = groups.map(({ number, peers }) => ({
+    number,
+    peers: peers.map((peer) => ({
+      number: peer.number,
+      label: peer.name ?? t("Peer {number}", { number: peer.number }),
+      status: t(peer.online ? "Online" : "Offline"),
+    })).filter(({ label, status }) => label.toLowerCase().includes(term) || status.toLowerCase().includes(term)),
+  })).filter(({ peers }) => peers.length);
+
+  return (
+    <div className="space-y-3">
+      <dl className="detail-list">
+        {self && (
+          <div>
+            <dt>{t("This device")}</dt>
+            <dd><bdi>{self.name ?? t("Name unavailable")}</bdi> · {t(self.online ? "Online" : "Offline")}</dd>
+          </div>
+        )}
+        <div>
+          <dt>{t("Exit node")}</dt>
+          <dd><bdi>{exit ? exit.name ?? t("Exit node selected") : t("No exit node reported")}</bdi></dd>
+        </div>
+      </dl>
+      {groups.length > 0 && (
+        <>
+          <label className="flex flex-col gap-1 text-sm sm:max-w-64">
+            {t("Filter peers")}
+            <Input autoComplete="off" maxLength={80} value={query} onChange={(event) => setQuery(event.target.value)} />
+          </label>
+          {visibleGroups.map(({ number, peers }) => (
+            <div key={number} className="space-y-1">
+              <h4 className="text-sm font-medium">{t("Peer group {number}", { number })}</h4>
+              <ul className="divide-y rounded-md border [&>li]:px-2">
+                {peers.map(({ number, label, status }) => (
+                  <li key={number} className="flex flex-wrap items-baseline justify-between gap-x-3 py-1.5 text-sm">
+                    <bdi className="min-w-0 wrap-anywhere">{label}</bdi><span className="text-muted-foreground">{status}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+          {visibleGroups.length === 0 && <p role="status">{t("No matching peers.")}</p>}
+        </>
+      )}
+      {groups.length === 0 && !limited && <p className="footnote">{t("No peers reported.")}</p>}
+      {limited && <p className="footnote">{t("Some peers could not be displayed.")}</p>}
+    </div>
+  );
+}
+
 export default function TailscaleStatus() {
   const { profile, session, snapshot, disconnecting, t } = useWorkspace();
+  const unnamedHeading = t("Unnamed endpoint");
+  const currentUnnamedHeading = useRef(unnamedHeading);
   const heading = useRef<HTMLHeadingElement>(null);
   const cancelMarkRead = useRef<HTMLButtonElement>(null);
   const markReadTrigger = useRef<HTMLButtonElement>(null);
-  const pendingMarkRead = useRef<AbortController>(null);
+  const pendingMarkRead = useRef<PendingInboxRead>(null);
   const [selection, setSelection] = useState<InboxReadSelection>();
   const [feedback, setFeedback] = useState<InboxReadFeedback>();
+  useLayoutEffect(() => {
+    currentUnnamedHeading.current = unnamedHeading;
+    session.revalidateTailscaleActionHeadings();
+  }, [session, unnamedHeading]);
   useEffect(() => {
     heading.current?.focus({ preventScroll: true });
   }, [session]);
   useEffect(() => {
     function endVisit() {
-      pendingMarkRead.current?.abort();
+      pendingMarkRead.current?.visit.abort();
       pendingMarkRead.current = null;
     }
     const handleHashChange = (event: HashChangeEvent) => {
@@ -65,7 +131,11 @@ export default function TailscaleStatus() {
 
   const action = feedback?.session === session ? feedback.status : undefined;
   const marking = action === "pending";
-  const selected = selection?.session === session && !disconnecting && hasCurrentInboxReadTarget(snapshot, selection)
+  if (feedback?.session === session && feedback.tag && (feedback.status === "pending" || feedback.status === "read") &&
+      hasUnnamedHeadingCollision(snapshot.tailscaleEndpoints, feedback.tag, unnamedHeading)) {
+    setFeedback({ session, status: "unconfirmed" });
+  }
+  const selected = selection?.session === session && !disconnecting && hasCurrentInboxReadTarget(snapshot, selection, unnamedHeading)
     ? selection : undefined;
   if (selection && !selected) {
     setSelection(undefined);
@@ -75,18 +145,17 @@ export default function TailscaleStatus() {
   const confirmMarkRead = () => {
     if (!selected || marking || pendingMarkRead.current) return;
     setSelection(undefined);
-    if (location.hash !== tailscaleStatusHash || !hasCurrentInboxReadTarget(session.getSnapshot(), selected)) {
+    if (location.hash !== tailscaleStatusHash || !hasCurrentInboxReadTarget(session.getSnapshot(), selected, unnamedHeading)) {
       setFeedback({ session, status: "stale" });
       return;
     }
-    const visit = new AbortController();
-    pendingMarkRead.current = visit;
-    const pending = { session, status: "pending" } as const;
+    const pending = { session, status: "pending", tag: selected.tag, visit: new AbortController() } as const;
+    pendingMarkRead.current = pending;
     setFeedback(pending);
-    void session.markTaildropInboxRead(selected.target, selected.unread, visit.signal).then((status) => {
-      if (pendingMarkRead.current !== visit || visit.signal.aborted) return;
+    void session.markTaildropInboxRead(selected.target, selected.unread, () => currentUnnamedHeading.current, pending.visit.signal).then((status) => {
+      if (pendingMarkRead.current !== pending || pending.visit.signal.aborted) return;
       pendingMarkRead.current = null;
-      setFeedback((current) => current === pending ? { session, status } : current);
+      setFeedback((current) => current === pending ? { session, status, tag: pending.tag } : current);
     });
   };
 
@@ -130,9 +199,9 @@ export default function TailscaleStatus() {
     content = (
       <>
         <ul className="divide-y">
-          {endpoints.map(({ tag, state, unreadFileCount, taildropReadTarget }, index) => (
-            <li key={index} className="py-3">
-              <h3 className="font-medium wrap-anywhere">{tag || t("Unnamed endpoint")}</h3>
+          {endpoints.map(({ tag, state, unreadFileCount, taildropReadTarget, topology, topologyLimited }, index) => (
+            <li key={`${tag}-${index}`} className="space-y-2 py-3">
+              <h3 className="font-medium wrap-anywhere">{tag || unnamedHeading}</h3>
               <dl className="detail-list">
                 <div>
                   <dt>{t("Backend state")}</dt>
@@ -145,11 +214,12 @@ export default function TailscaleStatus() {
                   </div>
                 )}
               </dl>
-              {taildropReadTarget !== undefined && unreadFileCount !== undefined && unreadFileCount > 0 && (
+              {taildropReadTarget !== undefined && unreadFileCount !== undefined && unreadFileCount > 0 &&
+                !hasUnnamedHeadingCollision(endpoints, tag, unnamedHeading) && (
                 <div className="button-row">
                   <Button key={taildropReadTarget} variant="outline" disabled={disconnecting || marking} onClick={(event) => {
                     const next = { session, target: taildropReadTarget, unread: unreadFileCount, tag };
-                    if (location.hash !== tailscaleStatusHash || !hasCurrentInboxReadTarget(session.getSnapshot(), next)) {
+                    if (location.hash !== tailscaleStatusHash || !hasCurrentInboxReadTarget(session.getSnapshot(), next, unnamedHeading)) {
                       setFeedback({ session, status: "stale" });
                       return;
                     }
@@ -159,6 +229,8 @@ export default function TailscaleStatus() {
                   }}>{t("Mark inbox read")}</Button>
                 </div>
               )}
+              {topology && <Topology t={t} topology={topology} />}
+              {topologyLimited && <p className="footnote">{t("Topology details unavailable.")}</p>}
             </li>
           ))}
         </ul>
@@ -197,7 +269,7 @@ export default function TailscaleStatus() {
           <DialogHeader>
             <DialogTitle>{t("Mark inbox read?")}</DialogTitle>
             <DialogDescription className="wrap-anywhere">
-              {selected && <><bdi className="font-medium">{selected.tag || t("Unnamed endpoint")}</bdi>{". "}</>}
+              {selected && <><bdi className="font-medium">{selected.tag}</bdi>{". "}</>}
               {t("This clears the unread state for this endpoint across dashboards. Files stay in the inbox.")}
             </DialogDescription>
           </DialogHeader>

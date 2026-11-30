@@ -60,25 +60,30 @@ export function receiveLocalNotification(
 const credential = /\bbearer\s+\S|\b(?:authorization|(?:set[-_])?cookie|passwd|password|(?:client[-_ ]?)?secret|(?:x[-_])?api[-_ ]?key|(?:(?:access|refresh|id)[-_ ]?)?token)["']?\s*[:=]/iu;
 const url = /\/\/\S|\b(?:https?|file|mailto|data|javascript|vbscript|sing-box):\S/iu;
 
-export function safeNativeText(value: string, redact: (value: string) => string, limit: number) {
+function containsSensitiveText(text: string, redact: (value: string) => string) {
+  // A normal text label can display an HTML whitespace run as one space.
+  const collapsed = text.replace(/[\t\n\f\r ]+/g, " ");
+  return redact(text) !== text ||
+    (collapsed !== text && redact(collapsed) !== collapsed) ||
+    credential.test(text) || url.test(text);
+}
+
+export function safeNativeText(
+  value: string, redact: (value: string) => string, limit: number, prepareForDecode?: (value: string) => string,
+) {
   if (value.length > 8192) return "";
   if (redact(value) !== value) return "[redacted]";
   // Controls and formatting must not conceal credential and URL markers.
   const plain = plainLog(value).replace(/[\p{Cc}\p{Cf}]/gu, " ");
   let text = plain;
   for (let depth = 0; depth <= 2; depth++) {
-    // A normal text label can display an HTML whitespace run as one space.
-    const collapsed = text.replace(/[\t\n\f\r ]+/g, " ");
-    if (
-      redact(text) !== text ||
-      (collapsed !== text && redact(collapsed) !== collapsed) ||
-      credential.test(text) ||
-      url.test(text)
-    ) return "[redacted]";
-    if (depth === 2 || !text.includes("%")) break;
+    if (containsSensitiveText(text, redact)) return "[redacted]";
+    const source = prepareForDecode?.(depth === 0 ? value : text) ?? text;
+    if (source !== text && containsSensitiveText(source, redact)) return "[redacted]";
+    if (depth === 2 || !source.includes("%")) break;
     // Decode without treating literal plus signs and ampersands as form data.
-    const decoded = new URLSearchParams(`text=${text.replaceAll("+", "%2B").replaceAll("&", "%26")}`).get("text");
-    if (decoded === null || decoded === text) break;
+    const decoded = new URLSearchParams(`text=${source.replaceAll("+", "%2B").replaceAll("&", "%26")}`).get("text");
+    if (decoded === null || decoded === source) break;
     text = decoded;
   }
   return plain.trim().slice(0, limit);

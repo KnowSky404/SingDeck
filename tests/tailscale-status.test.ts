@@ -77,8 +77,9 @@ it("projects only valid unread counts for bounded, unambiguous file-capable endp
 });
 
 type MarkInboxRead = ReturnType<typeof createMockClient>["markTaildropInboxRead"];
+const englishUnnamedHeading = () => "Unnamed endpoint";
 
-function observeTaildropUnread(mark: MarkInboxRead) {
+function observeTaildropUnread(mark: MarkInboxRead, secret = "") {
   let endpoints = [fileCapableEndpoint("receiver-a", 1), fileCapableEndpoint("receiver-b", 2)];
   let reports = gate();
   const mock = createMockClient();
@@ -92,7 +93,7 @@ function observeTaildropUnread(mark: MarkInboxRead) {
     }
   });
   const markRead = vi.fn(mark);
-  const session = new InstanceSession({ ...mock, subscribeTailscaleStatus: tailscale, markTaildropInboxRead: markRead }, defaultProfile);
+  const session = new InstanceSession({ ...mock, subscribeTailscaleStatus: tailscale, markTaildropInboxRead: markRead }, defaultProfile, secret);
   const report = (rows: typeof endpoints) => {
     const previous = reports;
     reports = gate();
@@ -115,7 +116,7 @@ it.each([true, false])("requires both acknowledgement and a fresh subscribed zer
     session.setDetailChannel("tailscale");
     await vi.advanceTimersByTimeAsync(500);
     const target = readTarget()!;
-    await expect(session.markTaildropInboxRead(target, 2)).resolves.toBe("stale");
+    await expect(session.markTaildropInboxRead(target, 2, englishUnnamedHeading)).resolves.toBe("stale");
     expect(markRead).not.toHaveBeenCalled();
 
     report([fileCapableEndpoint("receiver-a", 1), fileCapableEndpoint("receiver-b", 2)]);
@@ -123,12 +124,12 @@ it.each([true, false])("requires both acknowledgement and a fresh subscribed zer
     expect(readTarget()).toBe(target);
 
     const finished = vi.fn();
-    const action = session.markTaildropInboxRead(target, 1).then(finished);
+    const action = session.markTaildropInboxRead(target, 1, englishUnnamedHeading).then(finished);
     expect(markRead).toHaveBeenCalledExactlyOnceWith({ endpointTag: "receiver-a" }, {
       signal: expect.any(AbortSignal),
       timeoutMs: 5000,
     });
-    await expect(session.markTaildropInboxRead(target, 1)).resolves.toBe("unavailable");
+    await expect(session.markTaildropInboxRead(target, 1, englishUnnamedHeading)).resolves.toBe("unavailable");
     expect(session.getSnapshot().tailscaleEndpoints?.[0]?.unreadFileCount).toBe(1);
 
     const zero = () => report([fileCapableEndpoint("receiver-a", 0), fileCapableEndpoint("receiver-b", 2)]);
@@ -146,7 +147,7 @@ it.each([true, false])("requires both acknowledgement and a fresh subscribed zer
     expect(session.getSnapshot().tailscaleEndpoints).toMatchObject([
       { unreadFileCount: 0 }, { unreadFileCount: 2 },
     ]);
-    await expect(session.markTaildropInboxRead(target, 1)).resolves.toBe("stale");
+    await expect(session.markTaildropInboxRead(target, 1, englishUnnamedHeading)).resolves.toBe("stale");
     expect(tailscale).toHaveBeenCalledTimes(1);
     expect(markRead).toHaveBeenCalledTimes(1);
   } finally {
@@ -168,27 +169,214 @@ it("rejects an old confirmation after another client clears unread or the detail
     await vi.advanceTimersByTimeAsync(150);
     const changed = readTarget()!;
     expect(changed).toBeGreaterThan(target);
-    await expect(session.markTaildropInboxRead(target, 1)).resolves.toBe("stale");
+    await expect(session.markTaildropInboxRead(target, 1, englishUnnamedHeading)).resolves.toBe("stale");
 
     report([fileCapableEndpoint("receiver-a", 0)]);
     // The latest frame invalidates the target before the coalesced render publishes zero.
     await vi.advanceTimersByTimeAsync(0);
     expect(readTarget()).toBe(changed);
-    await expect(session.markTaildropInboxRead(changed, 2)).resolves.toBe("stale");
+    await expect(session.markTaildropInboxRead(changed, 2, englishUnnamedHeading)).resolves.toBe("stale");
 
     report([fileCapableEndpoint("receiver-a", 1)]);
     await vi.advanceTimersByTimeAsync(150);
     const next = readTarget()!;
     expect(next).toBeGreaterThan(target);
     session.setDetailChannel("connections");
-    await expect(session.markTaildropInboxRead(next, 1)).resolves.toBe("unavailable");
+    await expect(session.markTaildropInboxRead(next, 1, englishUnnamedHeading)).resolves.toBe("unavailable");
     session.setDetailChannel("tailscale");
     await vi.advanceTimersByTimeAsync(150);
     expect(readTarget()).toBeGreaterThan(next);
-    await expect(session.markTaildropInboxRead(next, 1)).resolves.toBe("stale");
+    await expect(session.markTaildropInboxRead(next, 1, englishUnnamedHeading)).resolves.toBe("stale");
     expect(markRead).not.toHaveBeenCalled();
   } finally {
     session.disconnect();
+    vi.useRealTimers();
+  }
+});
+
+it("revokes a mark-read target as soon as its label reflects newly observed private identity", async () => {
+  vi.useFakeTimers();
+  const { session, markRead, report, readTarget } = observeTaildropUnread(async () => create(EmptySchema));
+  try {
+    session.connect();
+    session.setDetailChannel("tailscale");
+    await vi.advanceTimersByTimeAsync(500);
+    const target = readTarget()!;
+    expect(target).toBeGreaterThan(0);
+
+    const reflected = { ...fileCapableEndpoint("receiver-a", 1), self: { stableID: "receiver-a" } };
+    report([reflected]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readTarget()).toBe(target);
+    await expect(session.markTaildropInboxRead(target, 1, englishUnnamedHeading)).resolves.toBe("stale");
+    expect(markRead).not.toHaveBeenCalled();
+
+    report([fileCapableEndpoint("receiver-a", 1)]);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(session.getSnapshot().tailscaleEndpoints).toEqual([{ tag: "[redacted]", state: "Running" }]);
+  } finally {
+    session.disconnect();
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  ["Unnamed endpoint", "Unnamed  endpoint", ""],
+  ["未命名端点", "未命名端点", "\uFE0F"],
+])("checks pending and published status rows against the %s fallback before marking", async (fallback, ownerTag, rawUnnamed) => {
+  vi.useFakeTimers();
+  const { session, markRead, report, readTarget } = observeTaildropUnread(async () => create(EmptySchema));
+  try {
+    session.connect();
+    session.setDetailChannel("tailscale");
+    await vi.advanceTimersByTimeAsync(500);
+    const owner = fileCapableEndpoint(ownerTag, 1);
+    const unnamed = { ...fileCapableEndpoint(rawUnnamed, 0), backendState: "NeedsLogin", canShareFiles: false };
+    report([owner]);
+    await vi.advanceTimersByTimeAsync(150);
+    const target = readTarget()!;
+    expect(target).toBeGreaterThan(0);
+
+    report([owner, unnamed]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.getSnapshot().tailscaleEndpoints).toHaveLength(1);
+    await expect(session.markTaildropInboxRead(target, 1, () => fallback)).resolves.toBe("stale");
+    await vi.advanceTimersByTimeAsync(150);
+    expect(session.getSnapshot().tailscaleEndpoints).toHaveLength(2);
+
+    report([owner]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.getSnapshot().tailscaleEndpoints).toHaveLength(2);
+    await expect(session.markTaildropInboxRead(target, 1, () => fallback)).resolves.toBe("stale");
+    expect(markRead).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(150);
+
+    const requested = session.markTaildropInboxRead(target, 1, () => fallback);
+    expect(markRead).toHaveBeenCalledExactlyOnceWith({ endpointTag: ownerTag }, {
+      signal: expect.any(AbortSignal), timeoutMs: 5000,
+    });
+    report([{ ...owner, unreadFileCount: 0 }, unnamed]);
+    await vi.advanceTimersByTimeAsync(150);
+    await expect(requested).resolves.toBe("unconfirmed");
+    expect(markRead.mock.calls[0][1]?.signal?.aborted).toBe(true);
+  } finally {
+    session.disconnect();
+    vi.useRealTimers();
+  }
+});
+
+it("redacts the effective Bearer and its rendered aliases before admitting mark-read targets", async () => {
+  vi.useFakeTimers();
+  const effective = " fleet-alpha\u00A0\u00A0private-beta";
+  const { session, markRead, report } = observeTaildropUnread(async () => create(EmptySchema), `${effective} \t`);
+  try {
+    session.connect();
+    session.setDetailChannel("tailscale");
+    await vi.advanceTimersByTimeAsync(500);
+    const rendered = "fleet-alpha private-beta";
+    const encoded = encodeURIComponent(rendered);
+    const aliases = [
+      `diagnostic:${effective}:view`,
+      `diagnostic ${rendered} view`,
+      "diagnostic fleet-alpha \u00A0 private-beta view",
+      encodeURIComponent(`diagnostic ${rendered} view`),
+      encodeURIComponent(encodeURIComponent("fleet-\u001b[31malpha \u034Fprivate-beta\u001b[0m")),
+      ...["%\u034F20", "%2\u034F0", "%2\u001b[31m0", "%2\u00000"].map((escape) =>
+        encodeURIComponent(encoded.replace("%20", escape))),
+    ];
+    const safe = fileCapableEndpoint("fleet-alpha public-zone", 1);
+    report([...aliases.map((alias) => fileCapableEndpoint(alias, 1)), safe]);
+    await vi.advanceTimersByTimeAsync(150);
+    const rows = session.getSnapshot().tailscaleEndpoints!;
+    expect(rows.slice(0, -1)).toEqual(aliases.map(() => ({ tag: "[redacted]", state: "Running" })));
+    expect(rows.at(-1)).toMatchObject({ tag: safe.endpointTag, unreadFileCount: 1, taildropReadTarget: expect.any(Number) });
+    const requested = session.markTaildropInboxRead(rows.at(-1)!.taildropReadTarget!, 1, englishUnnamedHeading);
+    expect(markRead).toHaveBeenCalledExactlyOnceWith({ endpointTag: safe.endpointTag }, {
+      signal: expect.any(AbortSignal), timeoutMs: 5000,
+    });
+    report([{ ...safe, unreadFileCount: 0 }]);
+    await vi.advanceTimersByTimeAsync(150);
+    await expect(requested).resolves.toBe("read");
+  } finally {
+    session.disconnect();
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  ["Unnamed endpoint", "read"],
+  ["未命名端点", "unconfirmed"],
+])("uses the current locale for a held Mark on %s when zero arrives before acknowledgment", async (tag, outcome) => {
+  vi.useFakeTimers();
+  const ack = gate();
+  const { session, markRead, report, readTarget } = observeTaildropUnread(async () => {
+    await ack.promise;
+    return create(EmptySchema);
+  });
+  try {
+    session.connect();
+    session.setDetailChannel("tailscale");
+    await vi.advanceTimersByTimeAsync(500);
+    const owner = fileCapableEndpoint(tag, 1);
+    report([owner]);
+    await vi.advanceTimersByTimeAsync(150);
+    let heading = "Unnamed endpoint";
+    const settled = vi.fn();
+    const pending = session.markTaildropInboxRead(readTarget()!, 1, () => heading).then(settled);
+    expect(markRead).toHaveBeenCalledOnce();
+
+    heading = "未命名端点";
+    const unnamed = { ...fileCapableEndpoint("", 0), backendState: "NeedsLogin", canShareFiles: false };
+    report([{ ...owner, unreadFileCount: 0 }, unnamed]);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(markRead.mock.calls[0][1]?.signal?.aborted).toBe(outcome !== "read");
+    expect(settled).not.toHaveBeenCalled();
+    ack.release();
+    await pending;
+    expect(settled).toHaveBeenCalledExactlyOnceWith(outcome);
+  } finally {
+    session.disconnect();
+    ack.release();
+    vi.useRealTimers();
+  }
+});
+
+it("aborts an owned Mark on locale commit even if the pending collision never publishes", async () => {
+  vi.useFakeTimers();
+  const ack = gate();
+  const { session, markRead, report, readTarget } = observeTaildropUnread(async () => {
+    await ack.promise;
+    return create(EmptySchema);
+  });
+  try {
+    session.connect();
+    session.setDetailChannel("tailscale");
+    await vi.advanceTimersByTimeAsync(500);
+    const owner = fileCapableEndpoint("未命名端点", 1);
+    report([owner]);
+    await vi.advanceTimersByTimeAsync(150);
+    let heading = "Unnamed endpoint";
+    const action = session.markTaildropInboxRead(readTarget()!, 1, () => heading);
+    expect(markRead).toHaveBeenCalledOnce();
+
+    const unnamed = { ...fileCapableEndpoint("", 0), backendState: "NeedsLogin", canShareFiles: false };
+    report([owner, unnamed]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.getSnapshot().tailscaleEndpoints).toHaveLength(1);
+    expect(markRead.mock.calls[0][1]?.signal?.aborted).toBe(false);
+    heading = "未命名端点";
+    expect(session.hasCurrentUnnamedTailscaleHeadingCollision(owner.endpointTag, heading)).toBe(true);
+    session.revalidateTailscaleActionHeadings();
+    expect(markRead.mock.calls[0][1]?.signal?.aborted).toBe(true);
+
+    report([{ ...owner, unreadFileCount: 0 }]);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(session.getSnapshot().tailscaleEndpoints).toHaveLength(1);
+    ack.release();
+    await expect(action).resolves.toBe("unconfirmed");
+  } finally {
+    session.disconnect();
+    ack.release();
     vi.useRealTimers();
   }
 });
@@ -201,13 +389,13 @@ it("treats an acknowledged operation without zero as unconfirmed and drops an am
     session.setDetailChannel("tailscale");
     await vi.advanceTimersByTimeAsync(500);
     const target = readTarget()!;
-    const action = session.markTaildropInboxRead(target, 1);
+    const action = session.markTaildropInboxRead(target, 1, englishUnnamedHeading);
     await vi.advanceTimersByTimeAsync(8000);
     await expect(action).resolves.toBe("unconfirmed");
     expect(session.getSnapshot().tailscaleEndpoints?.[0]?.unreadFileCount).toBe(1);
     expect(markRead.mock.calls[0][1]?.signal?.aborted).toBe(true);
 
-    const interrupted = session.markTaildropInboxRead(target, 1);
+    const interrupted = session.markTaildropInboxRead(target, 1, englishUnnamedHeading);
     report([fileCapableEndpoint("receiver-a", 1), fileCapableEndpoint("receiver-a", 0)]);
     await vi.advanceTimersByTimeAsync(150);
     await expect(interrupted).resolves.toBe("unconfirmed");
@@ -229,7 +417,7 @@ it("aborts the pending unary on route exit and cannot confirm from a later visit
     session.connect();
     session.setDetailChannel("tailscale");
     await vi.advanceTimersByTimeAsync(500);
-    const action = session.markTaildropInboxRead(readTarget()!, 1);
+    const action = session.markTaildropInboxRead(readTarget()!, 1, englishUnnamedHeading);
     session.setDetailChannel("connections");
     expect(markRead.mock.calls[0][1]?.signal?.aborted).toBe(true);
     report([fileCapableEndpoint("receiver-a", 0)]);
@@ -258,7 +446,7 @@ it.each([
     session.connect();
     session.setDetailChannel("tailscale");
     await vi.advanceTimersByTimeAsync(500);
-    await expect(session.markTaildropInboxRead(readTarget()!, 1)).resolves.toBe(outcome);
+    await expect(session.markTaildropInboxRead(readTarget()!, 1, englishUnnamedHeading)).resolves.toBe(outcome);
     expect(markRead).toHaveBeenCalledOnce();
     expect(session.getSnapshot().tailscaleEndpoints?.[0]?.unreadFileCount).toBe(1);
     expect(JSON.stringify(session.getSnapshot().streamErrors)).not.toContain("private endpoint");
