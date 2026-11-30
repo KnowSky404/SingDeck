@@ -54,7 +54,7 @@ import {
   type TaildropReference,
 } from "./taildrop";
 import { projectUSBIPServers } from "./usbip-status";
-import { tailscaleEndpoints, TailscaleTopologyPrivacy } from "./tailscale";
+import { hasUnnamedHeadingCollision, tailscaleEndpoints, TailscaleTopologyPrivacy } from "./tailscale";
 import { isVpnProtocol, projectVpnStatus } from "./vpn-status";
 import {
   dismissNotification,
@@ -242,7 +242,7 @@ export class InstanceSession {
   private tailscaleReadSequence = 0;
   private tailscaleReadScope?: AbortSignal;
   private tailscaleReadReferences = new Map<string, { id: number; unread: number }>();
-  private taildropInboxRead?: { tag: string; scope: AbortController };
+  private taildropInboxRead?: { tag: string; unnamedHeading: string; scope: AbortController };
   private taildropTag = "";
   private taildropInboxScope?: AbortSignal;
   private taildropSequence = 0;
@@ -1509,11 +1509,13 @@ export class InstanceSession {
       return reference.id;
     }, this.tailscaleTopologyPrivacy);
     this.tailscaleReadReferences = references;
-    if (this.taildropInboxRead && !references.has(this.taildropInboxRead.tag)) this.taildropInboxRead.scope.abort();
+    const action = this.taildropInboxRead;
+    if (action && (!references.has(action.tag) || hasUnnamedHeadingCollision(rows, action.tag, action.unnamedHeading)))
+      action.scope.abort();
     this.update({ tailscaleEndpoints: rows });
   }
 
-  markTaildropInboxRead = async (target: number, expectedUnread: number, visit?: AbortSignal):
+  markTaildropInboxRead = async (target: number, expectedUnread: number, unnamedHeading: string, visit?: AbortSignal):
     Promise<"read" | "unconfirmed" | "unavailable" | "failed" | "stale"> => {
     const detail = this.detailScope?.signal;
     const service = this.serviceReadsScope?.signal;
@@ -1525,7 +1527,7 @@ export class InstanceSession {
       !detail || detail.aborted || !service || service.aborted || !session || session.aborted ||
       !status || status.aborted || !stream || stream.aborted || !this.canReadEndpointStatus() ||
       !this.snapshot.serviceActionsReady || !this.pending.loaded.tailscale ||
-      this.pending.streamErrors.tailscale || this.taildropInboxRead || visit?.aborted
+      this.pending.streamErrors.tailscale || this.taildropInboxRead || !unnamedHeading || visit?.aborted
     ) return "unavailable";
     const reference = [...this.tailscaleReadReferences].find(([, row]) => row.id === target);
     if (
@@ -1534,9 +1536,11 @@ export class InstanceSession {
     ) return "stale";
 
     const [tag] = reference;
+    if (hasUnnamedHeadingCollision(this.snapshot.tailscaleEndpoints, tag, unnamedHeading) ||
+        hasUnnamedHeadingCollision(this.pending.tailscaleEndpoints, tag, unnamedHeading)) return "stale";
     const scope = new AbortController();
     const signal = AbortSignal.any([detail, service, session, status, stream, scope.signal, ...(visit ? [visit] : [])]);
-    this.taildropInboxRead = { tag, scope };
+    this.taildropInboxRead = { tag, unnamedHeading, scope };
     const deadline = setTimeout(() => scope.abort(), 8000);
     const confirmed = () => this.tailscaleReadReferences.get(tag)?.unread === 0 &&
       this.snapshot.tailscaleEndpoints?.some((row) => row.tag === tag && row.unreadFileCount === 0) === true;
