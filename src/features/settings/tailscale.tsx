@@ -104,12 +104,8 @@ export default function TailscaleStatus() {
   const [feedback, setFeedback] = useState<InboxReadFeedback>();
   useLayoutEffect(() => {
     currentUnnamedHeading.current = unnamedHeading;
-    const pending = pendingMarkRead.current;
-    if (pending?.session === session && hasUnnamedHeadingCollision(snapshot.tailscaleEndpoints, pending.tag, unnamedHeading)) {
-      pendingMarkRead.current = null;
-      pending.visit.abort();
-    }
-  }, [session, snapshot.tailscaleEndpoints, unnamedHeading]);
+    session.revalidateTailscaleActionHeadings();
+  }, [session, unnamedHeading]);
   useEffect(() => {
     heading.current?.focus({ preventScroll: true });
   }, [session]);

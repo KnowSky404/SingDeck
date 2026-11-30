@@ -274,12 +274,15 @@ it("redacts the effective Bearer and its rendered aliases before admitting mark-
     session.setDetailChannel("tailscale");
     await vi.advanceTimersByTimeAsync(500);
     const rendered = "fleet-alpha private-beta";
+    const encoded = encodeURIComponent(rendered);
     const aliases = [
       `diagnostic:${effective}:view`,
       `diagnostic ${rendered} view`,
       "diagnostic fleet-alpha \u00A0 private-beta view",
       encodeURIComponent(`diagnostic ${rendered} view`),
       encodeURIComponent(encodeURIComponent("fleet-\u001b[31malpha \u034Fprivate-beta\u001b[0m")),
+      ...["%\u034F20", "%2\u034F0", "%2\u001b[31m0", "%2\u00000"].map((escape) =>
+        encodeURIComponent(encoded.replace("%20", escape))),
     ];
     const safe = fileCapableEndpoint("fleet-alpha public-zone", 1);
     report([...aliases.map((alias) => fileCapableEndpoint(alias, 1)), safe]);
@@ -331,6 +334,46 @@ it.each([
     ack.release();
     await pending;
     expect(settled).toHaveBeenCalledExactlyOnceWith(outcome);
+  } finally {
+    session.disconnect();
+    ack.release();
+    vi.useRealTimers();
+  }
+});
+
+it("aborts an owned Mark on locale commit even if the pending collision never publishes", async () => {
+  vi.useFakeTimers();
+  const ack = gate();
+  const { session, markRead, report, readTarget } = observeTaildropUnread(async () => {
+    await ack.promise;
+    return create(EmptySchema);
+  });
+  try {
+    session.connect();
+    session.setDetailChannel("tailscale");
+    await vi.advanceTimersByTimeAsync(500);
+    const owner = fileCapableEndpoint("未命名端点", 1);
+    report([owner]);
+    await vi.advanceTimersByTimeAsync(150);
+    let heading = "Unnamed endpoint";
+    const action = session.markTaildropInboxRead(readTarget()!, 1, () => heading);
+    expect(markRead).toHaveBeenCalledOnce();
+
+    const unnamed = { ...fileCapableEndpoint("", 0), backendState: "NeedsLogin", canShareFiles: false };
+    report([owner, unnamed]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.getSnapshot().tailscaleEndpoints).toHaveLength(1);
+    expect(markRead.mock.calls[0][1]?.signal?.aborted).toBe(false);
+    heading = "未命名端点";
+    expect(session.hasCurrentUnnamedTailscaleHeadingCollision(owner.endpointTag, heading)).toBe(true);
+    session.revalidateTailscaleActionHeadings();
+    expect(markRead.mock.calls[0][1]?.signal?.aborted).toBe(true);
+
+    report([{ ...owner, unreadFileCount: 0 }]);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(session.getSnapshot().tailscaleEndpoints).toHaveLength(1);
+    ack.release();
+    await expect(action).resolves.toBe("unconfirmed");
   } finally {
     session.disconnect();
     ack.release();
