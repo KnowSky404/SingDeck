@@ -579,6 +579,7 @@ const zh: Record<string, string> = {
   "Reconnect to the core to view Tailscale status.": "重新连接核心后可查看 Tailscale 状态。",
   "Tailscale status is unavailable on this instance.": "此实例不提供 Tailscale 状态。",
   "Tailscale status interrupted": "Tailscale 状态订阅已中断",
+  "Tailscale status exceeded the dashboard's response size limit.": "Tailscale 状态超出面板的响应大小上限。",
   "Tailscale status unavailable": "Tailscale 状态不可用",
   "Tailscale status access was denied. Check the Tailscale API access policy.": "Tailscale 状态访问被拒绝，请检查 Tailscale API 访问策略。",
   "The core service is stopped. Start it to view Tailscale status.": "核心服务已停止，启动后可查看 Tailscale 状态。",

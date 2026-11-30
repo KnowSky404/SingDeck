@@ -1,9 +1,17 @@
 import { Code, ConnectError } from "@connectrpc/connect";
 import { TAILDROP_DOWNLOAD_LIMIT } from "./taildrop";
 
+export const TAILSCALE_STATUS_FRAME_LIMIT = 4 * 1024 * 1024;
+
+export class GrpcWebResponseLimitError extends ConnectError {
+  constructor() {
+    super("gRPC-Web response exceeded its byte limit", Code.ResourceExhausted);
+  }
+}
+
 const limits = {
   SubscribeUSBIPServerStatus: { frame: 256 * 1024, total: Infinity },
-  SubscribeTailscaleStatus: { frame: 256 * 1024, total: Infinity },
+  SubscribeTailscaleStatus: { frame: TAILSCALE_STATUS_FRAME_LIMIT, total: Infinity },
   SubscribeTaildropInbox: { frame: 256 * 1024, total: Infinity },
   DownloadTaildropFile: { frame: 32 * 1024, total: TAILDROP_DOWNLOAD_LIMIT + 128 * 1024 },
   DeleteTaildropFile: { frame: 4096, total: 8192 },
@@ -56,7 +64,7 @@ export function limitGrpcWebResponse(url: RequestInfo | URL, response: Response)
         const length = new DataView(header.buffer).getUint32(1);
         total += header.byteLength + length;
         if (length > limit.frame || total > limit.total)
-          throw new ConnectError("gRPC-Web response exceeded its byte limit", Code.ResourceExhausted);
+          throw new GrpcWebResponseLimitError();
         const frame = new Uint8Array(header.byteLength + length);
         frame.set(header);
         if (await fill(frame, header.byteLength) !== frame.byteLength)
