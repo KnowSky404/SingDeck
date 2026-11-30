@@ -2,13 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import { authenticationErrorMessage } from "@/api/errors";
 import type { InstanceSession } from "@/api/session";
 import type { Snapshot } from "@/api/state";
-import { TAILSCALE_ENDPOINT_LIMIT, tailscaleStateLabels } from "@/api/tailscale";
+import { TAILSCALE_ENDPOINT_LIMIT, tailscaleStateLabels, type TailscaleTopology } from "@/api/tailscale";
 import { useWorkspace } from "@/app/context";
 import { Notice, Panel } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import {
   Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import type { Translate } from "@/lib/i18n";
 import { ServiceStatus_Type } from "@/proto/daemon/started_service_pb";
 
 const tailscaleStatusHash = "#/settings/tailscale";
@@ -30,6 +32,60 @@ function hasCurrentInboxReadTarget(snapshot: Snapshot, { target, unread }: Inbox
     !snapshot.authenticationFailed && !snapshot.streamErrors.status && !snapshot.streamErrors.tailscale &&
     snapshot.tailscaleEndpoints?.some(({ taildropReadTarget, unreadFileCount }) =>
       taildropReadTarget === target && unreadFileCount === unread);
+}
+
+function Topology({ topology, t }: { topology: TailscaleTopology; t: Translate }) {
+  const [query, setQuery] = useState("");
+  const term = query.trim().toLowerCase();
+  const { self, exit, groups, limited } = topology;
+  const visibleGroups = groups.map(({ number, peers }) => ({
+    number,
+    peers: peers.map((peer) => ({
+      number: peer.number,
+      label: peer.name ?? t("Peer {number}", { number: peer.number }),
+      status: t(peer.online ? "Online" : "Offline"),
+    })).filter(({ label, status }) => label.toLowerCase().includes(term) || status.toLowerCase().includes(term)),
+  })).filter(({ peers }) => peers.length);
+
+  return (
+    <div className="space-y-3">
+      <dl className="detail-list">
+        {self && (
+          <div>
+            <dt>{t("This device")}</dt>
+            <dd><bdi>{self.name ?? t("Name unavailable")}</bdi> · {t(self.online ? "Online" : "Offline")}</dd>
+          </div>
+        )}
+        <div>
+          <dt>{t("Exit node")}</dt>
+          <dd><bdi>{exit ? exit.name ?? t("Exit node selected") : t("No exit node reported")}</bdi></dd>
+        </div>
+      </dl>
+      {groups.length > 0 && (
+        <>
+          <label className="flex flex-col gap-1 text-sm sm:max-w-64">
+            {t("Filter peers")}
+            <Input autoComplete="off" maxLength={80} value={query} onChange={(event) => setQuery(event.target.value)} />
+          </label>
+          {visibleGroups.map(({ number, peers }) => (
+            <div key={number} className="space-y-1">
+              <h4 className="text-sm font-medium">{t("Peer group {number}", { number })}</h4>
+              <ul className="divide-y rounded-md border [&>li]:px-2">
+                {peers.map(({ number, label, status }) => (
+                  <li key={number} className="flex flex-wrap items-baseline justify-between gap-x-3 py-1.5 text-sm">
+                    <bdi className="min-w-0 wrap-anywhere">{label}</bdi><span className="text-muted-foreground">{status}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+          {visibleGroups.length === 0 && <p role="status">{t("No matching peers.")}</p>}
+        </>
+      )}
+      {groups.length === 0 && !limited && <p className="footnote">{t("No peers reported.")}</p>}
+      {limited && <p className="footnote">{t("Some peers could not be displayed.")}</p>}
+    </div>
+  );
 }
 
 export default function TailscaleStatus() {
@@ -130,8 +186,8 @@ export default function TailscaleStatus() {
     content = (
       <>
         <ul className="divide-y">
-          {endpoints.map(({ tag, state, unreadFileCount, taildropReadTarget }, index) => (
-            <li key={index} className="py-3">
+          {endpoints.map(({ tag, state, unreadFileCount, taildropReadTarget, topology, topologyLimited }, index) => (
+            <li key={`${tag}-${index}`} className="space-y-2 py-3">
               <h3 className="font-medium wrap-anywhere">{tag || t("Unnamed endpoint")}</h3>
               <dl className="detail-list">
                 <div>
@@ -159,6 +215,8 @@ export default function TailscaleStatus() {
                   }}>{t("Mark inbox read")}</Button>
                 </div>
               )}
+              {topology && <Topology t={t} topology={topology} />}
+              {topologyLimited && <p className="footnote">{t("Topology details unavailable.")}</p>}
             </li>
           ))}
         </ul>

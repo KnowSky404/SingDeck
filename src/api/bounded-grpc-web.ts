@@ -3,6 +3,7 @@ import { TAILDROP_DOWNLOAD_LIMIT } from "./taildrop";
 
 const limits = {
   SubscribeUSBIPServerStatus: { frame: 256 * 1024, total: Infinity },
+  SubscribeTailscaleStatus: { frame: 256 * 1024, total: Infinity },
   SubscribeTaildropInbox: { frame: 256 * 1024, total: Infinity },
   DownloadTaildropFile: { frame: 32 * 1024, total: TAILDROP_DOWNLOAD_LIMIT + 128 * 1024 },
   DeleteTaildropFile: { frame: 4096, total: 8192 },
