@@ -880,15 +880,56 @@ test("preserves a replacement credential when a stale row forgets its prior reco
   expect(await savedRecordReferences(page)).toEqual(replacement);
 });
 
-for (const { revised, temporary } of [
-  { revised: "alpha", temporary: false },
-  { revised: "alpha", temporary: true },
-  { revised: "beta", temporary: false },
+for (const { revised, temporary, contended } of [
+  { revised: "alpha", temporary: false, contended: false },
+  { revised: "alpha", temporary: true, contended: false },
+  { revised: "beta", temporary: false, contended: false },
+  { revised: "alpha", temporary: false, contended: true },
 ] as const) {
-  const title = revised === "beta"
-    ? "peer v2 endpoint edit keeps the unrelated live workspace"
-    : `peer v2 endpoint edit ends the live ${temporary ? "temporary" : "saved"} binding`;
+  const title = contended
+    ? "peer v2 endpoint edit survives a contended observer read"
+    : revised === "beta"
+      ? "peer v2 endpoint edit keeps the unrelated live workspace"
+      : `peer v2 endpoint edit ends the live ${temporary ? "temporary" : "saved"} binding`;
   test(title, async ({ page, context, baseURL }) => {
+    if (contended) await page.addInitScript((name) => {
+      let popup: Window | null = null;
+      let endpoint: string | undefined;
+      let observeObserverLock = false;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const request = navigator.locks.request.bind(navigator.locks);
+      Object.defineProperty(navigator.locks, "request", {
+        value: (key: string, options: LockOptions | LockGrantedCallback<unknown>, callback?: LockGrantedCallback<unknown>) => {
+          if (typeof options === "function") return request(key, options);
+          if (key === name && observeObserverLock && options.signal) {
+            options.signal.addEventListener("abort", () => {
+              if (document.documentElement.dataset.bindingPeerLock === "held") {
+                observeObserverLock = false;
+                document.documentElement.dataset.observerLock = "expired";
+              }
+            }, { once: true });
+          }
+          return request(key, options, callback!);
+        },
+      });
+      document.addEventListener("credential-fixture-open-lock-peer", (event) => {
+        endpoint = (event as CustomEvent<string>).detail;
+        popup = window.open("/third-party-licenses.txt");
+      }, { once: true });
+      document.addEventListener("credential-fixture-release-peer-lock", release, { once: true });
+      window.addEventListener("storage", (event) => {
+        if (event.key !== "singdeck.profiles.v2" || !endpoint || !event.newValue?.includes(endpoint) || !popup) return;
+        endpoint = undefined;
+        observeObserverLock = true;
+        // Queue the other tab before the app starts its asynchronous storage refresh.
+        void popup.navigator.locks.request(name, async () => {
+          document.documentElement.dataset.bindingPeerLock = "held";
+          await held;
+          document.documentElement.dataset.bindingPeerLock = "released";
+        });
+      });
+    }, databaseName);
     await seedInstances(page, baseURL!, "1".repeat(32));
     await manageInstances(page);
     const enable = await openEnableDialog(page);
@@ -945,25 +986,43 @@ for (const { revised, temporary } of [
     const endpoint = editor.getByLabel("API endpoint", { exact: true });
     await expect(endpoint).toHaveValue(`${baseURL}${fixturePrefix}${revised}`);
     await endpoint.fill(revisedEndpoint);
-    await editor.getByRole("button", { name: "Save instance", exact: true }).click();
-    await expect(editor).toBeHidden();
-    await expect(page.locator("html")).toHaveAttribute("data-peer-roster", "committed");
+    let popup: Page | undefined;
+    try {
+      if (contended) {
+        const opened = page.waitForEvent("popup");
+        await page.evaluate((detail) => document.dispatchEvent(new CustomEvent("credential-fixture-open-lock-peer", { detail })), revisedEndpoint);
+        popup = await opened;
+        await popup.waitForLoadState("domcontentloaded");
+        await page.bringToFront();
+      }
+      await editor.getByRole("button", { name: "Save instance", exact: true }).click();
+      await expect(editor).toBeHidden();
+      await expect(page.locator("html")).toHaveAttribute("data-peer-roster", "committed");
+      if (popup) {
+        await expect(page.locator("html")).toHaveAttribute("data-binding-peer-lock", "held");
+        await expect(page.locator("html")).toHaveAttribute("data-observer-lock", "expired", { timeout: 10_000 });
+        await page.evaluate(() => document.dispatchEvent(new Event("credential-fixture-release-peer-lock")));
+        await expect(page.locator("html")).toHaveAttribute("data-binding-peer-lock", "released");
+      }
 
-    if (revised === "alpha") {
-      await expect.poll(() => canceledStatusSubscriptions(page)).toEqual([admitted]);
-      await expect(page.getByLabel("API endpoint", { exact: true })).toHaveValue(revisedEndpoint);
-      await expect.poll(async () => (await page.getByLabel("Bearer token", { exact: true }).inputValue()).length).toBe(0);
-      await expect(page.getByRole("button", { name: "Connect", exact: true })).toBeEnabled();
-    } else {
-      await manageInstances(page);
-      await expect(page.getByText(revisedEndpoint, { exact: true })).toBeVisible();
-      await expect(connected(page)).toBeVisible();
-      expect(await canceledStatusSubscriptions(page)).toEqual([]);
+      if (revised === "alpha") {
+        await expect.poll(() => canceledStatusSubscriptions(page)).toEqual([admitted]);
+        await expect(page.getByLabel("API endpoint", { exact: true })).toHaveValue(revisedEndpoint);
+        await expect.poll(async () => (await page.getByLabel("Bearer token", { exact: true }).inputValue()).length).toBe(0);
+        await expect(page.getByRole("button", { name: "Connect", exact: true })).toBeEnabled();
+      } else {
+        await manageInstances(page);
+        await expect(page.getByText(revisedEndpoint, { exact: true })).toBeVisible();
+        await expect(connected(page)).toBeVisible();
+        expect(await canceledStatusSubscriptions(page)).toEqual([]);
+      }
+      const requests = await fixtureRequests(page);
+      expect(requests.some(({ instance }) => instance === `${revised}-updated`)).toBe(false);
+      expect(requests.filter(({ method }) => method === "GetVersion")).toEqual([
+        { instance: admitted, method: "GetVersion", matched: true, rejected: false },
+      ]);
+    } finally {
+      if (popup) await popup.close();
     }
-    const requests = await fixtureRequests(page);
-    expect(requests.some(({ instance }) => instance === `${revised}-updated`)).toBe(false);
-    expect(requests.filter(({ method }) => method === "GetVersion")).toEqual([
-      { instance: admitted, method: "GetVersion", matched: true, rejected: false },
-    ]);
   });
 }
