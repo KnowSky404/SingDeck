@@ -112,6 +112,10 @@ describe("safe ANSI log rendering", () => {
     ["fixture-marker", "fixture-\u0085marker"],
     ["fixture-caf\u00e9", "fixture-cafe\u0301"],
     ["fixture   marker", "fixture \tmarker"],
+    ["fixture marker", "fixture\u00a0marker"],
+    ["fixture marker", "fixture\u2007marker"],
+    [" fixture   marker", "  fixture\t\tmarker"],
+    [" fixture-marker", "fixture-marker"],
     ["fixture-marker", `${"x".repeat(16376)}fixture-\u034Fmarker`],
   ])("masks equivalent credential text in both retained log fields (%#)", (credential, message) => {
     const [entry] = appendLogs(
@@ -138,8 +142,9 @@ describe("safe ANSI log rendering", () => {
     );
     expect(logs).toMatchObject(Array.from({ length: 2 }, () => ({ message: "[redacted]", text: "[redacted]" })));
   });
-  it("preserves original spacing when the compact rendering discards a leading space", () => {
-    const message = "  fixture\t\ttext";
+  it("keeps ordinary multilingual ANSI text and spacing while removing bidi formatting from both fields", () => {
+    const content = "  inbound: مرحبا\t\tworld";
+    const message = `\u001b[1m\u200e${content}\u202e\u202c\u001b[0m`;
     const [entry] = appendLogs(
       [],
       create(LogSchema, { messages: [{ level: LogLevel.INFO, message }] }),
@@ -147,7 +152,7 @@ describe("safe ANSI log rendering", () => {
       1,
       " fixture text",
     );
-    expect(entry).toMatchObject({ message, text: message });
+    expect(entry).toMatchObject({ message: `\u001b[1m${content}\u001b[0m`, text: content });
   });
 });
 

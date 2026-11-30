@@ -131,11 +131,12 @@ function couldRenderSecret(message: string, secret: string) {
 }
 
 function logVisibleCharacters(value: string) {
-  return value.replace(/\p{Default_Ignorable_Code_Point}|(?![\t\n\f\r])\p{Cc}/gu, "").normalize("NFC");
+  return value.replace(/\p{Default_Ignorable_Code_Point}|(?![\t\n\f\r])\p{Cc}/gu, "")
+    .replace(/\p{Zs}/gu, " ").normalize("NFC");
 }
 
-function collapseLogWhitespace(value: string) {
-  return value.replace(/[\t\n\f\r ]+/g, " ");
+function compactLogText(value: string) {
+  return value.replace(/[\t\n\f\r ]+/g, " ").replace(/^ | $/g, "");
 }
 
 type LogCredential = { literal: string; visible: string; compact: string };
@@ -145,20 +146,22 @@ function containsLogCredential(value: string, credential: LogCredential) {
   if (!credential.visible || !couldRenderSecret(value, credential.compact)) return false;
   const visible = logVisibleCharacters(value);
   // Logs keeps spacing. Overview collapses it and removes whitespace at the edges of the line.
-  return visible.includes(credential.visible) || (credential.compact.includes(" ") &&
-    collapseLogWhitespace(visible).replace(/^ | $/g, "").includes(credential.compact));
+  return visible.includes(credential.visible) || (credential.compact.length > 0 &&
+    compactLogText(visible).includes(credential.compact));
 }
 
 function projectLogText(raw: string, credential?: LogCredential): Pick<LogEntry, "message" | "text"> {
-  const originalText = credential ? plainLog(raw) : "";
-  const safe = credential ? (originalText.includes(credential.literal) ? originalText : raw)
-    .replaceAll(credential.literal, redactedLog) : raw;
+  // Direction controls can reorder text after projection. Discard them from both authenticated log fields.
+  const source = credential ? raw.replace(/\p{Bidi_Control}/gu, "") : raw;
+  const originalText = credential ? plainLog(source) : "";
+  const safe = credential ? (originalText.includes(credential.literal) ? originalText : source)
+    .replaceAll(credential.literal, redactedLog) : source;
   const message = safe.slice(0, LOG_MESSAGE_LIMIT);
-  const text = credential && message === raw ? originalText : plainLog(message);
+  const text = credential && message === source ? originalText : plainLog(message);
   // Check both retained projections and the plaintext of a cropped row, where a match may cross the boundary.
   if (credential && (containsLogCredential(text, credential) ||
       (message !== text && containsLogCredential(parseAnsi(message).map(({ text }) => text).join(""), credential)) ||
-      (safe.length > LOG_MESSAGE_LIMIT && containsLogCredential(safe === raw ? originalText : plainLog(safe), credential)))) {
+      (safe.length > LOG_MESSAGE_LIMIT && containsLogCredential(safe === source ? originalText : plainLog(safe), credential)))) {
     return { message: redactedLog, text: redactedLog };
   }
   return { message, text };
@@ -173,7 +176,7 @@ export function appendLogs(
 ): LogEntry[] {
   const base = batch.reset ? [] : current;
   const visible = secret ? logVisibleCharacters(secret) : "";
-  const credential = secret ? { literal: secret, visible, compact: collapseLogWhitespace(visible) } : undefined;
+  const credential = secret ? { literal: secret, visible, compact: compactLogText(visible) } : undefined;
   return [
     ...base,
     ...batch.messages.slice(-LOG_LIMIT).map((m) => ({
