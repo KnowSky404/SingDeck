@@ -11,7 +11,6 @@ const FIELD_LIMIT = 256;
 const labelTransforms = [
   stripAnsi,
   (value: string) => value.replace(/[\p{Cc}\p{Cf}]/gu, ""),
-  (value: string) => value.trim(),
 ];
 
 export interface TrafficAttribution {
@@ -187,7 +186,12 @@ export class ConnectionTrafficModel {
         const projected = transform(safe);
         if (projected !== safe) safe = this.redact(projected);
       }
-      return safe && safe.length <= FIELD_LIMIT ? safe : null;
+      const trimmed = safe.trim();
+      if (!trimmed) return null;
+      // Also check the text a consumer sees if it trims a label.
+      const checked = trimmed === safe ? safe : this.redact(trimmed);
+      const label = checked === trimmed ? safe : checked;
+      return label && label.length <= FIELD_LIMIT ? label : null;
     };
     const process = connection.processInfo;
     const processPath = field(process?.processPath ?? "");

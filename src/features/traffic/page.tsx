@@ -191,7 +191,7 @@ export default function TrafficAnalytics() {
               <tbody>
                 {rows.map((row) => (
                   <tr key={row.key} className="border-b last:border-b-0">
-                    <th className="wrap-anywhere py-2 pe-2 text-start font-medium" scope="row"><bdi>{row.displayLabel}</bdi></th>
+                    <th className="wrap-anywhere py-2 pe-2 text-start font-medium" scope="row"><bdi className="whitespace-break-spaces">{row.displayLabel}</bdi></th>
                     <td className="wrap-anywhere py-2 text-end tabular-nums">{bytes(row.uplink)}</td>
                     <td className="wrap-anywhere py-2 text-end tabular-nums">{bytes(row.downlink)}</td>
                     <td className="py-2 text-end tabular-nums">{percent.format(trafficShare(totalBytes(row), total) / 10_000)}</td>
