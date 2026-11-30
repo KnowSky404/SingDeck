@@ -106,6 +106,23 @@ describe("safe ANSI log rendering", () => {
     expect(matchesLogSourceAddress(connection.text, source)).toBe(true);
     expect(matchesLogSourceAddress(connection.text, "192.0.2.12:400")).toBe(false);
   });
+  it.each([
+    ["fixture-marker", "fixture-\u034Fmarker"],
+    ["fixture-marker", "fixture-\uFE0F\u001b[1mmarker\u001b[0m"],
+    ["fixture-marker", "fixture-\u0085marker"],
+    ["fixture-caf\u00e9", "fixture-cafe\u0301"],
+    ["fixture   marker", "fixture \tmarker"],
+    ["fixture-marker", `${"x".repeat(16376)}fixture-\u034Fmarker`],
+  ])("masks equivalent credential text in both retained log fields (%#)", (credential, message) => {
+    const [entry] = appendLogs(
+      [],
+      create(LogSchema, { messages: [{ level: LogLevel.INFO, message }] }),
+      { value: 0 },
+      1,
+      credential,
+    );
+    expect(entry).toMatchObject({ message: "[redacted]", text: "[redacted]" });
+  });
   it("checks bounded output after redaction and formatting", () => {
     const logs = appendLogs(
       [],

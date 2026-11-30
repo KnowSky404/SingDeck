@@ -1,4 +1,5 @@
 import { test as base, expect, type Page } from "@playwright/test";
+import { create, toBinary } from "@bufbuild/protobuf";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createSocket } from "node:dgram";
@@ -14,6 +15,7 @@ import {
   stunFixtureDNS,
   stunFixtureHost,
 } from "../tests/fixtures/diagnostics";
+import { LogLevel, LogSchema } from "../src/proto/daemon/started_service_pb";
 
 function holdConnectionLock(page: Page, key: string) {
   return page.evaluateHandle(
@@ -354,6 +356,96 @@ test.describe("native connection log source lookup", () => {
       for (const connection of traffic) connection.destroy();
       target.closeAllConnections();
       await new Promise<void>((closed) => target.close(() => closed()));
+    }
+  });
+});
+
+test.describe("native log privacy projection", () => {
+  test.use({ mobileCore: true });
+
+  test("protects native log views, copy and export across display transformations", async ({ page, isMobile, core: { secret } }) => {
+    await page.setViewportSize(isMobile ? { width: 320, height: 740 } : { width: 1280, height: 720 });
+    const origin = "http://127.0.0.1:19190";
+    const rpc = `${origin}/daemon.StartedService`;
+    const midpoint = Math.floor(secret.length / 2);
+    const first = secret.slice(0, midpoint);
+    const second = secret.slice(midpoint);
+    const ordinaryPrefix = "fixture control  ";
+    const ordinaryStyled = "styled sample";
+    const ordinarySuffix = "\twith  spacing ";
+    const expectedMessages = ["fixture exact [redacted]", "[redacted]", "[redacted]", ordinaryPrefix + ordinaryStyled + ordinarySuffix];
+    const expectedMatches = expectedMessages.map(() => true);
+    const payload = toBinary(LogSchema, create(LogSchema, {
+      reset: true,
+      messages: [
+        `fixture exact ${secret}`,
+        `fixture format ${first}\u200B${second}`,
+        `fixture styled format ${first}\u001b[31m\uFE0F${second}\u001b[0m`,
+        `${ordinaryPrefix}\u001b[1m${ordinaryStyled}\u001b[0m${ordinarySuffix}`,
+      ].map((message) => ({ level: LogLevel.INFO, message })),
+    }));
+    const frame = new Uint8Array(5 + payload.length);
+    new DataView(frame.buffer).setUint32(1, payload.length);
+    frame.set(payload, 5);
+
+    // Keep version, authorization, Status, and the app assets on the stock core. Substitute only the test log frame.
+    await page.addInitScript(({ logURL, bytes }) => {
+      let copied = "";
+      Object.defineProperty(navigator, "clipboard", { value: {
+        readText: async () => copied,
+        writeText: async (text: string) => { copied = text; },
+      } });
+      const fetchNative = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        const url = input instanceof Request ? input.url : String(input);
+        const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+        if (url !== logURL || method !== "POST") return fetchNative(input, init);
+        const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+        const stream = new ReadableStream<Uint8Array<ArrayBuffer>>({
+          start(controller) {
+            if (signal?.aborted) {
+              controller.error(signal.reason);
+              return;
+            }
+            controller.enqueue(Uint8Array.from(bytes));
+            signal?.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+          },
+        });
+        return Promise.resolve(new Response(stream, { headers: { "Content-Type": "application/grpc-web+proto" } }));
+      };
+    }, { logURL: `${rpc}/SubscribeLog`, bytes: [...frame] });
+
+    try {
+      await page.goto(`${origin}/dashboard/#/`);
+      await page.getByLabel("Bearer token", { exact: true }).fill(secret);
+      const metadata = page.waitForResponse(`${rpc}/GetVersion`);
+      await page.getByRole("button", { name: "Connect", exact: true }).click();
+      expect((await metadata).ok()).toBe(true);
+      await expect(page.getByRole("status").filter({ hasText: /^Connected$/ })).toBeVisible();
+      const recent = page.locator(".recent-logs .log-message");
+      await expect(recent).toHaveCount(expectedMessages.length);
+      expect((await recent.allTextContents()).map((text, index) => text === expectedMessages[index])).toEqual(expectedMatches);
+
+      await page.getByRole("link", { name: "View logs", exact: true }).click();
+      const logConsole = page.getByLabel("Log messages", { exact: true });
+      const messages = logConsole.locator(".log-message");
+      await expect(messages).toHaveCount(expectedMessages.length);
+      expect((await messages.allTextContents()).map((text, index) => text === expectedMessages[index])).toEqual(expectedMatches);
+      await expect(logConsole.getByText(ordinaryStyled, { exact: true })).toHaveCSS("font-weight", "700");
+
+      const receipts = await logConsole.locator("time").evaluateAll((times) => times.map((time) => time.getAttribute("datetime")));
+      expect(receipts).toHaveLength(expectedMessages.length);
+      const expectedText = expectedMessages.map((message, index) => `${receipts[index]} INFO ${message}`).join("\n");
+      await page.getByRole("button", { name: "Copy filtered logs", exact: true }).click();
+      expect((await page.evaluate(() => navigator.clipboard.readText())) === expectedText).toBe(true);
+      const [download] = await Promise.all([
+        page.waitForEvent("download"), page.getByRole("button", { name: "Export filtered logs", exact: true }).click(),
+      ]);
+      expect((await readFile(await download.path(), "utf8")) === expectedText).toBe(true);
+    } catch (error) {
+      // Keep Playwright's failure snapshot free of any unprojected fixture text on a failing candidate.
+      await page.goto("about:blank").catch(() => {});
+      throw error;
     }
   });
 });
