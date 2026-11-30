@@ -439,6 +439,20 @@ Isolated Chromium 159.0.8154.6, Firefox 159.0 and Linux WebKit 27.2 used the rel
 
 All three engines passed independent Demo hosting checks at desktop and 320 px. The checks covered the `/SingDeck/` and `/preview/` mounts, relative assets, install manifests and scoped reload. Headed Chromium installed the dashboard, launched it in a standalone window, rejected a launch outside its scope and uninstalled it. Desktop OS launcher integration, physical mobile installation, target reverse-proxy behavior and remote browser network permission remain separate acceptance items.
 
+### v0.10.0 synthetic capacity replay
+
+The connection and outbound measurement scripts ran from a clean tree with the `v0.10.0` application sources and the hosting record above. Both built disposable synthetic Demo fixtures using Bun 1.4.4 and Chromium 159.0.8154.6 at 1280 × 720 on a shared Linux x86-64 host with four available CPUs. The connection fixture emitted 423,113 bytes of gzipped JavaScript and CSS. Each script ran three samples per standard input after one warm-up.
+
+| Workload | Synthetic input | Mounted rows | Median time to visible rows | Median sampled JS heap | Longest task observed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Connections | 1,000 | 50 | 501 ms | 15.8 MiB | 149 ms |
+| Connections | 10,000 | 50 | 325 ms | 36.3 MiB | 264 ms |
+| Outbounds | 1,000 | 60 | 599 ms | 11.9 MiB | 0 ms at the 50 ms observation threshold |
+| Outbounds | 10,000 | 60 | 657 ms | 15.8 MiB | 138 ms |
+| Outbounds | 20,000 | 60 | 726 ms | 16.9 MiB | 177 ms |
+
+Connection timing starts at navigation after Demo reaches Connected. Outbound timing starts at Outbounds navigation and includes opening All outbounds. In the single 12,000-connection overflow case, 10,000 records were retained and 50 rows mounted after 546 ms. The visible limit warning and retained count matched the fixture. These results measure a local synthetic workload on this release. [Connection benchmark](../scripts/measure-connection-capacity.ts) · [Outbound benchmark](../scripts/measure-outbound-capacity.ts)
+
 ### Public Pages to a loopback native API
 
 Full headless Chromium 159.0.8154.6 loaded the actual `v0.8.1` Pages mount over TLS 1.3. Each of three fresh cases received the verified release HTML. A disposable official sing-box 1.14.0 listener used loopback HTTP and allowed CORS only for the Pages origin. Web security and certificate validation used stock settings. The temporary root fixture disabled Chromium's Linux process sandbox.
@@ -529,7 +543,7 @@ Visual QA used Playwright (Browser plugin absent), 1440×1000 desktop and 390×8
 
 The following sections preserve the **initial implementation** record and its original limits; they are not the v0.3.0 test counts or publication status.
 
-## Commands and results
+### Commands and results
 
 | Gate | Result | Evidence scope |
 | --- | --- | --- |
@@ -548,7 +562,7 @@ The following sections preserve the **initial implementation** record and its or
 
 The vendored proto SHA-256 is `4feeac3166f38074888d9a5e04e69c5f92a178d2a2c3e94a963d2999ef4a3994`, matching the official release source byte-for-byte. Generated descriptor SHA-256 at initialization: `a01f056f869a2dfc8c30def87177ea7b9ee15a2593ea9a48315c812aad430a6b`.
 
-## Real service tests (not mock)
+### Real service tests (not mock)
 
 Official Linux 1.14.0 binary from SagerNet's GitHub release, revision `0b8995879f29a9b98ee027bc17b75e101445b238`. Disposable mode-0600 config with random secret; only loopback listeners and local proxy/URL-test traffic. No private production configuration was used.
 
@@ -564,7 +578,7 @@ Official Linux 1.14.0 binary from SagerNet's GitHub release, revision `0b8995879
 - CORS OPTIONS allows the configured development origin and omits allow-origin for an untrusted origin.
 - Chromium connects from Vite's origin to the separate native API origin, tests credentials, selects an outbound through real streaming confirmation, and loads/navigates/reloads the built SPA under `/dashboard/#/logs`.
 
-## Browser QA
+### Browser QA
 
 Browser plugin classification: **absent**. Regular Playwright Chromium was used. Main entry: `http://127.0.0.1:4173`; native built-in path also tested. Automated desktop viewport is 1280×720; mobile is the iPhone 13 Chromium profile (390×664 CSS pixels). Visual review additionally used 1440×1000 and 390×844, with overflow checks at 320, 360 and 768px.
 
@@ -584,7 +598,7 @@ Browser plugin classification: **absent**. Regular Playwright Chromium was used.
 
 Visual evidence was captured outside the repository and inspected alongside the generated concept. Desktop overview, proxies, connections, logs, settings, dark overview and mobile layouts share the same tokens, borders, type scale and navigation. Required API truth takes precedence over concept example values: API revision is 4, current metrics derive from streams, unsupported proxy/config editing controls shown by the concept generator were omitted. A discovered mobile scrolling issue was fixed by restricting log autoscroll to its viewport and resetting scroll on route changes.
 
-## Remaining verification / limits
+### Remaining verification at v0.3.0
 
 - Public VPS HTTPS/TLS certificate deployment, reverse-proxy streaming/buffering and browser private/local-network permission policies need environment-specific verification. Local CORS checks do not prove those environments.
 - Firefox, WebKit, screen-reader/full WCAG audit, real hardware touch interaction and sustained 10,000-connection workloads were not tested. Caps and pagination are implemented; no production performance claim is made.
