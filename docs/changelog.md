@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Find retained logs for a current connection's source endpoint from Connection Inspector.
+- Require fresh in-app opt-in after the dashboard observes desktop notification permission revocation.
+
 ## 0.9.0
 
 - The Outbounds page adds a live inventory alongside group controls. It includes ungrouped records, native latency history and filters, plus explicit per-node and queued batch tests.
