@@ -536,6 +536,8 @@ At `b029fd7`, one pinned Chromium 159.0.8154.6 worker tested the exact frozen bu
 
 A separate 320 px Outbounds group-density check measured a maximum ordinary row height of 42.27 px against the existing 40 px assertion. The same result reproduced in the published v0.10.0 build. That result sits outside the passing preflight cases above. [Outbounds workspace cases](../e2e/workspace.spec.ts)
 
+The production candidate at `b59383c` adjusted the wrapped Outbounds group-list line height at widths up to 600 px. The original `d19ab76` production artifact reproduced the 42.27 px row at 320 px. The candidate kept all seven ordinary rows at 40 px, with the same long-label wrapping, visible protocol labels, and keyboard and pointer target geometry. Unchanged card measurements were checked at 320, 390 and 1280 px. One Chromium worker passed the existing group-list and All outbounds inventory cases at all three widths.
+
 ## Phase 2 — Traffic Analytics
 
 The official sing-box 1.14.0 integration waits for a native connection baseline and an active loopback connection through the mixed inbound. The fixture then sends a 4 KiB response body and observes the attributed byte increment while the connection remains open. The observed grouping uses the reported inbound, resolved outbound, TCP and IPv4.
