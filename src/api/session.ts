@@ -250,6 +250,11 @@ export class InstanceSession {
     this.secret = normalizeBearerToken(secret);
   }
   getSnapshot = () => this.snapshot;
+  hasActiveNativeTransport() {
+    // An errored Status stream can leave the established service and log streams open.
+    return this.profile.mode === "native" && this.controller?.signal.aborted === false &&
+      (this.streamsStarted || this.pending.phase === "connecting" || this.pending.phase === "reconnecting");
+  }
   get currentNotificationSequence() {
     return this.notificationSequence;
   }
@@ -385,12 +390,12 @@ export class InstanceSession {
   connect = () => {
     this.disconnect();
     this.pending = initialSnapshot();
-    this.update({ phase: "connecting" }, true);
     const scope = new AbortController();
     this.controller = scope;
     scope.signal.addEventListener("abort", () => this.latencyCooldown.abort(), {
       once: true,
     });
+    this.update({ phase: "connecting" }, true);
     void this.start(scope.signal);
   };
   disconnect = () => {

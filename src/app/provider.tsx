@@ -138,11 +138,6 @@ function latestRoster(mode: ProfileStorageMode) {
   }
 }
 
-function hasActiveNativeTransport(session: InstanceSession) {
-  const phase = session.getSnapshot().phase;
-  return session.profile.mode === "native" && phase !== "disconnected" && phase !== "error";
-}
-
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [profiles, setProfiles] = useState(loadProfiles);
   const [defaultPreference, setDefaultPreference] = useState(readDefaultInstance);
@@ -487,9 +482,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   );
   useLayoutEffect(() => {
     activeSession.current = session;
-    let active = hasActiveNativeTransport(session);
+    let active = session.hasActiveNativeTransport();
     const unsubscribe = session.subscribe(() => {
-      const next = hasActiveNativeTransport(session);
+      const next = session.hasActiveNativeTransport();
       if (active === next) return;
       active = next;
       invalidateInstanceOverview();
@@ -940,7 +935,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }, signal);
     return probe?.response;
   }
-  async function sampleSavedInstance(binding: Profile, signal: AbortSignal): Promise<InstanceOverviewResult> {
+  async function sampleSavedInstance(
+    binding: Profile,
+    signal: AbortSignal,
+    inForegroundVisit: () => boolean,
+  ): Promise<InstanceOverviewResult> {
     signal.throwIfAborted();
     const reference = vault?.records.find((entry) => entry.profileId === binding.id &&
       entry.endpoint === binding.endpoint && entry.endpointRevision === binding.endpointRevision);
@@ -948,8 +947,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     const scope = AbortSignal.any([signal, captureInstanceOverviewAuthority()]);
     const origin = new URL(reference.endpoint).origin;
     return sampleInactiveInstance(reference, () => {
+      if (!inForegroundVisit()) return "unavailable";
       const current = activeSession.current;
-      if (!current || !hasActiveNativeTransport(current)) return;
+      if (!current?.hasActiveNativeTransport()) return;
       if (current.profile.id === binding.id) return "unavailable";
       if (new URL(current.profile.endpoint).origin === origin) return "deferred";
     }, scope);

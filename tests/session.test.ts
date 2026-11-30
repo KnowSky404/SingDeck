@@ -41,6 +41,37 @@ afterEach(() => {
   vi.useRealTimers();
 });
 describe("session lifecycle", () => {
+  it("reserves native transport while established streams survive a terminal Status failure", async () => {
+    vi.useFakeTimers();
+    const client = createMockClient();
+    const subscribeServiceStatus = vi.spyOn(client, "subscribeServiceStatus");
+    const s = session(undefined, {
+      ...client,
+      async *subscribeStatus(_, options) {
+        yield create(StatusSchema);
+        await delay(1000, options!.signal!);
+        throw new ConnectError("terminal Status fixture", Code.PermissionDenied);
+      },
+    }, defaultProfile);
+    const transportWhenConnecting: boolean[] = [];
+    const unsubscribe = s.subscribe(() => {
+      if (s.getSnapshot().phase === "connecting") transportWhenConnecting.push(s.hasActiveNativeTransport());
+    });
+
+    expect(s.hasActiveNativeTransport()).toBe(false);
+    s.connect();
+    expect(transportWhenConnecting).toEqual([true]);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(s.getSnapshot().phase).toBe("error");
+    const serviceSignal = subscribeServiceStatus.mock.calls[0]?.[1]?.signal;
+    expect(serviceSignal?.aborted).toBe(false);
+    expect(s.hasActiveNativeTransport()).toBe(true);
+    s.disconnect();
+    expect(serviceSignal?.aborted).toBe(true);
+    expect(s.hasActiveNativeTransport()).toBe(false);
+    unsubscribe();
+  });
+
   it("recovers mode discovery after a transient error without interrupting monitoring", async () => {
     vi.useFakeTimers();
     const client = createMockClient();
