@@ -20,6 +20,7 @@ import {
 import type { RuntimeObservation } from "./runtime";
 import { isVpnProtocol, type VpnProtocol, type VpnStatus } from "./vpn-status";
 import type { TaildropActionState, TaildropInboxView } from "./taildrop";
+import type { USBIPServerSummary } from "./usbip-status";
 import type { TailscaleEndpoint } from "./tailscale";
 import type { ConnectionTrafficObservation } from "./connection-traffic";
 
@@ -57,7 +58,7 @@ export interface Snapshot {
   clashModeOptions?: string[];
   currentClashMode?: string;
   changingClashMode?: boolean;
-  usbipServers?: { tag: string; deviceCount: number; attachedCount: number }[];
+  usbipServers?: USBIPServerSummary[];
   tailscaleEndpoints?: TailscaleEndpoint[];
   taildropInbox?: TaildropInboxView;
   taildropAction?: TaildropActionState;

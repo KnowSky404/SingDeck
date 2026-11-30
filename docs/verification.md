@@ -161,6 +161,12 @@ The production build at `15c616b` displayed both counts in a 320 × 740 Chromium
 
 A separate run on the same production build configured two dynamic services on distinct loopback ports. The native subscription and Chromium both kept the unaddressed service at `0/0` throughout the five shared and attached count observations for the addressed service. Only the addressed service's counts changed. One browser subscription covered both services and canceled on route exit. This completed run used one software device and one import. Earlier fixture startup and device registration attempts did not complete. Physical hardware remains a separate check.
 
+### Bounded USB/IP operator status
+
+An official sing-box 1.14.0/API 4 fixture with only loopback configured two dynamic services. It registered one inert synthetic device through the native provider API and imported it from a local userspace client. The authenticated HTTP status stream reported shared and attached counts of `0/0 → 1/0 → 1/1 → 1/0 → 0/0`. The other server stayed at `0/0`. The reported backend was `DYNAMIC`, the device moved between idle and attached, and the core rejected the wrong Bearer. The fixture used no hardware or USB control or data transfers.
+
+The production-preview Chromium test uses a separate synthetic HTTP gRPC-Web server on desktop and 320 px emulated mobile. It checks state and backend counts, server isolation, suppression of identity and descriptor fields, keyboard entry, and cancellation when leaving the status view. Unit coverage verifies the 64-server projection and rejects an oversized envelope before decoding. The native software fixture establishes the dynamic backend and idle/attached behavior. Other backend values and unavailable/unknown projections use synthetic evidence. [Browser regression](../e2e/usbip-operator.spec.ts) · [Unit coverage](../tests/usbip-status.test.ts)
+
 ## Phase 4 — VPN endpoint status
 
 An isolated official sing-box v1.14.0 Linux fixture reported named `connecting` endpoints for OpenConnect and OpenVPN over authenticated HTTP gRPC-Web. Both endpoints used userspace networking and targeted a bound loopback TCP port that accepted no connections. Certificate verification stayed enabled. A fixture with neither endpoint configured returned an empty list for each RPC, and each RPC rejected an incorrect Bearer credential. Terminal endpoint errors, tunnel establishment and authentication exchanges require separate fixtures.

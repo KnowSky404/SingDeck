@@ -581,8 +581,14 @@ describe("session lifecycle", () => {
     await vi.advanceTimersByTimeAsync(200);
     expect(connections.mock.calls.at(-1)?.[1]?.signal?.aborted).toBe(true);
     expect(s.getSnapshot().usbipServers).toEqual([
-      { tag: "[redacted]", deviceCount: 5, attachedCount: 2 },
-      { tag: "[redacted]", deviceCount: 0, attachedCount: 0 },
+      {
+        tag: "[redacted]", deviceCount: 5, attachedCount: 2, idleCount: 1, unavailableCount: 1, unknownStateCount: 1,
+        backends: { dynamic: 0, linuxSysfs: 0, darwinIOKit: 0, windowsVBoxUSB: 0, unknown: 5 },
+      },
+      {
+        tag: "[redacted]", deviceCount: 0, attachedCount: 0, idleCount: 0, unavailableCount: 0, unknownStateCount: 0,
+        backends: { dynamic: 0, linuxSysfs: 0, darwinIOKit: 0, windowsVBoxUSB: 0, unknown: 0 },
+      },
     ]);
 
     s.setDetailChannel("connections");

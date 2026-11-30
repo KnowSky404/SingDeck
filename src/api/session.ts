@@ -1,7 +1,6 @@
 import { Code, ConnectError } from "@connectrpc/connect";
 import {
   ServiceStatus_Type,
-  USBDeviceState,
   type Version,
   type TaildropInbox,
   type DeprecatedWarning,
@@ -48,13 +47,13 @@ import {
   TAILDROP_DOWNLOAD_LIMIT,
   type TaildropReference,
 } from "./taildrop";
+import { projectUSBIPServers } from "./usbip-status";
 import { tailscaleEndpoints } from "./tailscale";
 import { isVpnProtocol, projectVpnStatus } from "./vpn-status";
 import {
   dismissNotification,
   receiveLocalNotification,
   receiveNativeNotification,
-  safeNativeText,
   setNotificationRead,
   visibleNotifications,
   type LocalNotification,
@@ -1232,13 +1231,7 @@ export class InstanceSession {
             if (parentSignal.aborted) return;
             if (this.pending.streamErrors.service) continue;
             received();
-            this.update({
-              usbipServers: servers.map(({ serverTag, devices }) => ({
-                tag: safeNativeText(serverTag, (value) => this.redactText(value), 160),
-                deviceCount: devices.length,
-                attachedCount: devices.filter(({ state }) => state === USBDeviceState.USB_DEVICE_STATE_ATTACHED).length,
-              })),
-            });
+            this.update({ usbipServers: projectUSBIPServers(servers, (value) => this.redactText(value)) });
           }
         } else if (channel === "tailscale") {
           for await (const { endpoints } of this.client.subscribeTailscaleStatus({}, options)) {

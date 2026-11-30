@@ -1,6 +1,6 @@
 import { createClient, type Client, type Transport } from "@connectrpc/connect";
 import { createGrpcWebTransport } from "@connectrpc/connect-web";
-import { limitTaildropResponse } from "./taildrop-transport";
+import { limitGrpcWebResponse } from "./bounded-grpc-web";
 import { StartedService } from "@/proto/daemon/started_service_pb";
 
 export type SingBoxClient = Pick<
@@ -97,7 +97,7 @@ export function createNativeClient(
         redirect: "error",
         cache: "no-store",
       });
-      return limitTaildropResponse(input, response);
+      return limitGrpcWebResponse(input, response);
     },
   });
   const deadlines: Transport = {
