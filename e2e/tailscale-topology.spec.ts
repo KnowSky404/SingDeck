@@ -398,6 +398,49 @@ test("revokes a held mark-read target when an invisible tag creates a visible du
   }
 });
 
+test("revokes a held mark-read target when a status-only row shares its fallback heading", async ({ page, baseURL, isMobile }) => {
+  if (!baseURL) throw new Error("The Playwright app URL is required.");
+  if (isMobile) await page.setViewportSize({ width: 320, height: 740 });
+  const token = randomBytes(24).toString("hex");
+  const fallback = "Unnamed endpoint";
+  const unique = "separate-reading-target";
+  const endpoint = (endpointTag: string) => ({
+    endpointTag, backendState: "Running", canShareFiles: true, unreadFileCount: 2,
+  });
+  const initial = { endpoints: [endpoint(fallback), endpoint(unique)] };
+  const fixture = createTopologyFixture(new URL(baseURL).origin, token, initial);
+  try {
+    await openSettings(page, fixture);
+    await page.getByRole("link", { name: "Tailscale endpoint status", exact: true }).press("Enter");
+
+    const duplicate = page.getByRole("heading", { name: fallback, exact: true });
+    const separate = page.getByRole("heading", { name: unique, exact: true });
+    const mark = page.getByRole("button", { name: "Mark inbox read", exact: true });
+    const dialog = page.getByRole("dialog", { name: "Mark inbox read?", exact: true });
+    await expect(duplicate).toHaveCount(1);
+    await expect(mark).toHaveCount(2);
+    await duplicate.locator("..").getByRole("button", { name: "Mark inbox read", exact: true }).click();
+    await expect(dialog.getByText(fallback, { exact: true })).toBeVisible();
+
+    fixture.publish({ endpoints: [...initial.endpoints, { endpointTag: "\uFE0F", backendState: "NeedsLogin" }] });
+    await expect(page.getByText("Login required", { exact: true })).toBeVisible();
+    await expect(dialog).toBeHidden();
+    await expect(duplicate).toHaveCount(2);
+    await expect(duplicate.locator("..").getByRole("button", { name: "Mark inbox read", exact: true })).toHaveCount(0);
+    await expect(separate.locator("..").getByRole("button", { name: "Mark inbox read", exact: true })).toBeEnabled();
+    await expect(mark).toHaveCount(1);
+
+    fixture.publish(initial);
+    await expect(duplicate).toHaveCount(1);
+    await expect(duplicate.locator("..").getByRole("button", { name: "Mark inbox read", exact: true })).toBeEnabled();
+    await expect(mark).toHaveCount(2);
+    expect(fixture.subscriptions()).toBe(1);
+    expect(fixture.unexpectedMethods).toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("keeps the safe mark-read target alongside an official Tailscale login prompt", async ({ page, baseURL, isMobile }) => {
   if (!baseURL) throw new Error("The Playwright app URL is required.");
   if (isMobile) await page.setViewportSize({ width: 320, height: 740 });
