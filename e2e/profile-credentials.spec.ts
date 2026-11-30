@@ -248,10 +248,8 @@ function storedCredentialId(page: Page, instance: Instance) {
   }), { name: databaseName, instance });
 }
 
-test("checks an empty credential store while another tab holds the lock", async ({ page, context, baseURL }) => {
-  const peer = await context.newPage();
-  await peer.goto(`${baseURL}/third-party-licenses.txt`);
-  const release = await peer.evaluateHandle(async (name) => {
+function holdCredentialLock(page: Page) {
+  return page.evaluateHandle(async (name) => {
     let unlock!: () => void;
     const held = new Promise<void>((resolve) => { unlock = resolve; });
     await new Promise<void>((acquired) => {
@@ -262,6 +260,12 @@ test("checks an empty credential store while another tab holds the lock", async 
     });
     return unlock;
   }, databaseName);
+}
+
+test("checks an empty credential store while another tab holds the lock", async ({ page, context, baseURL }) => {
+  const peer = await context.newPage();
+  await peer.goto(`${baseURL}/third-party-licenses.txt`);
+  const release = await holdCredentialLock(peer);
   try {
     await page.goto("/");
     await expect(page.getByRole("switch", { name: "Remember this device" })).toBeVisible();
@@ -438,7 +442,9 @@ for (const { cause, replace } of [
   { cause: "disconnect", replace: false },
   { cause: "authentication rejection", replace: false },
   { cause: "disconnect", replace: true },
+  { cause: "revocation lock timeout", replace: false },
 ]) {
+  const timesOut = cause === "revocation lock timeout";
   const title = replace
     ? "preserves a replacement credential when the original legacy workspace disconnects"
     : `revokes the migrated credential after ${cause} in the original legacy workspace`;
@@ -456,6 +462,7 @@ for (const { cause, replace } of [
     await selectInstance(page, "alpha");
     await enterToken(page, "alpha");
     expect(await databaseVersion(page)).toBe(1);
+    await expect.poll(() => page.evaluate((name) => localStorage.getItem(name)?.startsWith("+") ?? false, databaseName)).toBe(true);
     const legacyId = await page.evaluate((name) => localStorage.getItem(name)?.slice(1), databaseName);
     expect(Boolean(legacyId)).toBe(true);
     const versionRequests = (await fixtureRequests(page)).filter(({ method }) => method === "GetVersion");
@@ -481,10 +488,46 @@ for (const { cause, replace } of [
     await expect(connected(page)).toBeVisible();
     expect((await fixtureRequests(page)).filter(({ method }) => method === "GetVersion")).toEqual(versionRequests);
 
-    if (cause === "disconnect") {
-      await page.getByRole("button", { name: "Current connection" }).click();
-      await page.getByRole("menuitem", { name: "Disconnect", exact: true }).click();
+    if (cause === "disconnect" || timesOut) {
+      const release = timesOut ? await holdCredentialLock(peer) : undefined;
+      try {
+        if (timesOut) await page.evaluate((id) => {
+          const setItem = Storage.prototype.setItem;
+          const timeout = AbortSignal.timeout;
+          let denied = false;
+          Storage.prototype.setItem = function (key, value) {
+            if (key === `singdeck.profile-credentials.revoked.${id}` && value === "1") {
+              Storage.prototype.setItem = setItem;
+              denied = true;
+              throw new DOMException("Fixture denied revocation marker", "QuotaExceededError");
+            }
+            setItem.call(this, key, value);
+          };
+          AbortSignal.timeout = (ms) => {
+            const signal = timeout.call(AbortSignal, ms);
+            if (denied && ms === 3000) {
+              AbortSignal.timeout = timeout;
+              signal.addEventListener("abort", () => {
+                document.documentElement.dataset.revocationDeadline = "expired";
+              }, { once: true });
+            }
+            return signal;
+          };
+        }, legacyId);
+        await page.getByRole("button", { name: "Current connection" }).click();
+        await page.getByRole("menuitem", { name: "Disconnect", exact: true }).click();
+        if (timesOut) {
+          await expect(page.locator("html")).toHaveAttribute("data-revocation-deadline", "expired", { timeout: 10_000 });
+          expect(await storedCredentialId(peer, "alpha") === legacyId).toBe(true);
+        }
+      } finally {
+        if (release) {
+          await release.evaluate((unlock) => unlock());
+          await release.dispose();
+        }
+      }
       await expect(page.getByRole("button", { name: "Connect", exact: true })).toBeEnabled();
+      if (timesOut) await expect.poll(async () => await storedCredentialId(peer, "alpha") === undefined).toBe(true);
     } else {
       await page.evaluate(() => {
         document.dispatchEvent(new CustomEvent("credential-fixture-reject-version", { detail: "alpha" }));
