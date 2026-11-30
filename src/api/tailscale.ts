@@ -304,7 +304,10 @@ function displayEndpointTag(tag: string, redact: (value: string) => string) {
   if (tag.length > endpointTagScanLimit) return "[redacted]";
   const visible = visibleLabel(tag);
   if (visible !== tag && redact(tag) !== tag) return "[redacted]";
-  return safeNativeText(visible, redact, 160);
+  return safeNativeText(visible, redact, 160, (text) => {
+    // Repair percent escapes split by hidden characters without changing displayed text.
+    return plainLog(visibleLabel(text)).replace(/%[\p{Cc}\p{Cf}]*([\da-f])[\p{Cc}\p{Cf}]*([\da-f])/giu, "%$1$2");
+  });
 }
 
 export function tailscaleEndpoints(

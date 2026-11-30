@@ -550,29 +550,37 @@ test("redacts display aliases of the effective Bearer without losing a safe mark
   const right = randomBytes(12).toString("hex");
   const token = `${left}\u00A0  ${right}`;
   const safeTag = "unrelated  fleet";
+  const safeEncodedTag = encodeURIComponent("unrelated-%2\u034F0depot");
+  const nestedAlias = (escape: string) => encodeURIComponent(`node-${left}${escape}${right}-wrapped`);
   const aliases = [
     `node-${token}-raw`,
     `node-${left} ${right}-folded`,
     `node-${left}\u00A0${right}-nbsp`,
     `node-${left}%20${right}-encoded`,
     `node-${left}%2520${right}-nested`,
+    nestedAlias("%\u034F20"),
+    nestedAlias("%2\u034F0"),
+    nestedAlias("%2\u001B[31m0"),
   ];
   const fixture = createTopologyFixture(new URL(baseURL).origin, token, {
-    endpoints: [...aliases, safeTag].map((endpointTag) => ({
+    endpoints: [...aliases, safeTag, safeEncodedTag].map((endpointTag) => ({
       endpointTag, backendState: "Running", canShareFiles: true, unreadFileCount: 2,
     })),
   });
   try {
     await openSettings(page, fixture);
     await page.getByRole("link", { name: "Tailscale endpoint status", exact: true }).press("Enter");
-    await expect(page.getByText("Running", { exact: true })).toHaveCount(aliases.length + 1);
+    await expect(page.getByText("Running", { exact: true })).toHaveCount(aliases.length + 2);
     await expect(page.getByRole("heading", { name: "[redacted]", exact: true })).toHaveCount(aliases.length);
     await expectPrivateFieldsHidden(page, [left, right]);
     const safeHeading = page.getByRole("heading", { name: "unrelated fleet", exact: true });
     expect(await safeHeading.textContent()).toBe(safeTag);
     const mark = page.getByRole("button", { name: "Mark inbox read", exact: true });
-    await expect(mark).toHaveCount(1);
+    await expect(mark).toHaveCount(2);
     await expect(safeHeading.locator("..").getByRole("button", { name: "Mark inbox read", exact: true })).toBeEnabled();
+    const safeEncodedHeading = page.getByRole("heading", { name: safeEncodedTag, exact: true });
+    await expect(safeEncodedHeading).toHaveText(safeEncodedTag);
+    await expect(safeEncodedHeading.locator("..").getByRole("button", { name: "Mark inbox read", exact: true })).toBeEnabled();
     expect(fixture.subscriptions()).toBe(1);
     expect(fixture.unexpectedMethods).toEqual([]);
   } finally {

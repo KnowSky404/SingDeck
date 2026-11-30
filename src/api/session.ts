@@ -1500,6 +1500,17 @@ export class InstanceSession {
     this.taildropInboxRead = undefined;
   }
 
+  hasCurrentUnnamedTailscaleHeadingCollision(tag: string, unnamedHeading: string) {
+    return hasUnnamedHeadingCollision(this.snapshot.tailscaleEndpoints, tag, unnamedHeading) ||
+      hasUnnamedHeadingCollision(this.pending.tailscaleEndpoints, tag, unnamedHeading);
+  }
+
+  revalidateTailscaleActionHeadings() {
+    const action = this.taildropInboxRead;
+    if (action && this.hasCurrentUnnamedTailscaleHeadingCollision(action.tag, action.getUnnamedHeading()))
+      action.scope.abort();
+  }
+
   private applyTailscaleStatus(endpoints: readonly TailscaleEndpointStatus[], signal: AbortSignal) {
     if (this.tailscaleReadScope !== signal) this.resetTailscaleReadTargets();
     this.tailscaleReadScope = signal;
@@ -1540,8 +1551,7 @@ export class InstanceSession {
     const [tag] = reference;
     const headingCollision = () => {
       const unnamedHeading = getUnnamedHeading();
-      return !unnamedHeading || hasUnnamedHeadingCollision(this.snapshot.tailscaleEndpoints, tag, unnamedHeading) ||
-        hasUnnamedHeadingCollision(this.pending.tailscaleEndpoints, tag, unnamedHeading);
+      return !unnamedHeading || this.hasCurrentUnnamedTailscaleHeadingCollision(tag, unnamedHeading);
     };
     if (headingCollision()) return "stale";
     const scope = new AbortController();
