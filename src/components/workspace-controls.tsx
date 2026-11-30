@@ -6,6 +6,7 @@ import {
   Monitor,
   Moon,
   SlidersHorizontal,
+  Star,
   Sun,
 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -208,9 +209,11 @@ export function WorkspaceControls({
 }: {
   connection?: boolean;
 }) {
-  const { t, profile, snapshot, connect, disconnect } = useWorkspace();
+  const { t, profile, profiles, snapshot, connect, disconnect, selectProfile, remembering } = useWorkspace();
   const unread = snapshot.notifications.filter((entry) => !entry.read).length;
   const notificationsLabel = unread ? t("Notifications ({count} unread)", { count: unread }) : t("Notifications");
+  const switchable = profiles.filter((item) => item.id !== profile.id);
+  switchable.sort((a, b) => (b.lastConnected ?? 0) - (a.lastConnected ?? 0));
   return (
     <div className="topbar-actions">
       {connection && (
@@ -244,8 +247,9 @@ export function WorkspaceControls({
               <strong>
                 {profile.mode === "mock"
                   ? t("Demo workspace")
-                  : profile.endpoint}
+                  : profile.name}
               </strong>
+              {profile.mode === "native" && <span className="break-all">{profile.endpoint}</span>}
               <span>
                 {t(
                   {
@@ -266,6 +270,34 @@ export function WorkspaceControls({
               )}
             </div>
             <DropdownMenuSeparator />
+            <DropdownMenuItem asChild>
+              <a href="#/instances">{t("Manage instances")}</a>
+            </DropdownMenuItem>
+            {switchable.length > 0 && (
+              <>
+                <DropdownMenuLabel>{t("Switch instance")}</DropdownMenuLabel>
+                <div className="max-h-48 overflow-y-auto">
+                  {switchable.map((item) => (
+                    <DropdownMenuItem
+                      key={item.id}
+                      disabled={remembering}
+                      onSelect={() => {
+                        selectProfile(item.id);
+                        location.hash = "";
+                      }}
+                    >
+                      {item.favorite && <Star aria-hidden="true" />}
+                      <span className="min-w-0 break-all">
+                        {item.name}
+                        {profiles.some((other) => other.id !== item.id && other.name === item.name) && (
+                          <span className="block text-xs text-muted-foreground">{item.endpoint}</span>
+                        )}
+                      </span>
+                    </DropdownMenuItem>
+                  ))}
+                </div>
+              </>
+            )}
             {snapshot.phase !== "connected" && (
               <DropdownMenuItem onSelect={connect}>
                 <Cable />

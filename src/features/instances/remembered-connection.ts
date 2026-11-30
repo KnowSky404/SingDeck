@@ -1,4 +1,4 @@
-import { loadStoredProfiles, type Profile } from "./profiles";
+import { loadStoredProfiles, sameProfileBinding, type Profile } from "./profiles";
 
 export interface RememberedSelection {
   id: string;
@@ -46,11 +46,14 @@ export function getRememberedSelection() {
 export async function claimRememberedConnection(
   id?: string,
   signal?: AbortSignal,
+  expectedBinding?: Profile,
 ) {
   if (!canRememberConnection()) return false;
   return withStorageDeadline(signal, (scope) =>
     withConnectionLock(() => {
       scope.throwIfAborted();
+      if (expectedBinding && !matchingStoredProfile(expectedBinding))
+        throw new Error("Remembered endpoint changed before reservation.");
       const previous = localStorage.getItem(marker);
       revokeConnection(previous?.slice(1));
       if (id) {
@@ -198,6 +201,11 @@ function binding(id: string, profile: Profile) {
   );
 }
 
+function matchingStoredProfile(profile: Profile) {
+  const stored = loadStoredProfiles().find(({ id }) => id === profile.id);
+  return sameProfileBinding(stored, profile) ? stored : undefined;
+}
+
 export async function restoreConnection(
   profiles: Profile[],
   { id, confirmed }: RememberedSelection,
@@ -229,13 +237,11 @@ export async function restoreConnection(
   return withConnectionLock(() => {
     signal.throwIfAborted();
     if (restorableSelection()?.id !== id) return;
-    const latest = loadStoredProfiles().find(
-      (saved) => saved.id === profile.id,
-    );
-    if (latest?.endpoint !== profile.endpoint)
+    const latest = matchingStoredProfile(profile);
+    if (!latest)
       throw new Error("Remembered endpoint changed during restore.");
     confirmConnection(id);
-    return { id, profile, token: new TextDecoder().decode(plaintext) };
+    return { id, profile: latest, token: new TextDecoder().decode(plaintext) };
   });
 }
 
@@ -249,12 +255,11 @@ export function startRememberedConnection(
     withConnectionLock(async () => {
       const stored = await readStoredConnection(scope);
       scope.throwIfAborted();
-      const latest = loadStoredProfiles().find(
-        (saved) => saved.id === profile.id,
-      );
       if (
         stored?.id !== id ||
-        latest?.endpoint !== profile.endpoint ||
+        stored.profileId !== profile.id ||
+        stored.endpoint !== profile.endpoint ||
+        !matchingStoredProfile(profile) ||
         restorableSelection()?.id !== id
       )
         return false;
@@ -295,13 +300,10 @@ export async function rememberConnection(
     accessStorage(
       "readwrite",
       (store) => {
-        const latest = loadStoredProfiles().find(
-          (saved) => saved.id === profile.id,
-        );
         if (
           scope.aborted ||
           restorableSelection()?.id !== id ||
-          latest?.endpoint !== profile.endpoint
+          !matchingStoredProfile(profile)
         )
           return;
         return store.put(saved, slot);
@@ -311,12 +313,12 @@ export async function rememberConnection(
   );
   if (written === undefined) return false;
   return withConnectionLock(() => {
-    if (signal.aborted || restorableSelection()?.id !== id) return false;
+    if (signal.aborted || restorableSelection()?.id !== id || !matchingStoredProfile(profile)) return false;
     confirmConnection(id);
     return true;
   }).catch(() => {
     // A committed record remains usable while its selection is still current.
-    return restorableSelection()?.id === id;
+    return restorableSelection()?.id === id && !!matchingStoredProfile(profile);
   });
 }
 
@@ -334,6 +336,79 @@ export function revokeRememberedConnection(id: string, pendingId?: string) {
     revokeConnection(id);
     if (pendingId && pendingId !== id) revokeConnection(pendingId);
   });
+}
+
+export function revokeCurrentRememberedConnection() {
+  return withConnectionLock(() => {
+    const id = currentSelection()?.id;
+    revokeConnection(id);
+    return id;
+  });
+}
+
+export function withProfileStorageLock<T>(
+  action: (signal: AbortSignal) => T | Promise<T>,
+  caller?: AbortSignal,
+) {
+  if (!navigator.locks || typeof AbortSignal.timeout !== "function") return Promise.resolve().then(() => {
+    caller?.throwIfAborted();
+    return action(caller ?? new AbortController().signal);
+  });
+  return withStorageDeadline(caller, (signal) => withConnectionLock(() => action(signal), signal));
+}
+
+export async function discardUncommittedConnection(id: string) {
+  if (!canRememberConnection()) return false;
+  return withProfileStorageLock(async (signal) => {
+    const selection = restorableSelection();
+    if (selection?.id !== id || selection.confirmed) return false;
+    const stored = await readStoredConnection(signal);
+    signal.throwIfAborted();
+    if (stored?.id === id || restorableSelection()?.id !== id) return false;
+    revokeConnection(id);
+    return true;
+  });
+}
+
+// The caller holds the connection lock from the roster read through this write.
+export async function revokeProfileConnection(
+  profileId: string,
+  { expectedId, ownedId, endpoint, nextEndpoint }: {
+    expectedId?: string;
+    ownedId?: string;
+    endpoint?: string;
+    nextEndpoint?: string;
+  },
+  signal: AbortSignal,
+  writeProfile?: () => () => void,
+) {
+  const selection = currentSelection();
+  if (selection && !canRememberConnection())
+    throw new Error("Remembered connection storage unavailable.");
+  let id: string | undefined;
+  let restoresStaleEndpoint = false;
+  if (selection && (!expectedId || selection.id === expectedId)) {
+    // An empty or unmatched readable record cannot restore this selection.
+    // A read failure propagates before changing either store.
+    const remembered = await readStoredConnection(signal);
+    const bound = remembered?.id === selection.id && remembered.profileId === profileId;
+    if (bound || selection.id === ownedId) id = selection.id;
+    restoresStaleEndpoint = bound && nextEndpoint !== undefined &&
+      remembered.endpoint === nextEndpoint && endpoint !== nextEndpoint;
+  }
+  signal.throwIfAborted();
+  // An already stale record must stay unusable if the edit returns to its endpoint.
+  if (restoresStaleEndpoint) revokeConnection(id);
+  const rollback = writeProfile?.();
+  if (!restoresStaleEndpoint) {
+    try {
+      revokeConnection(id);
+    } catch (error) {
+      rollback?.();
+      throw error;
+    }
+  }
+  return id;
 }
 
 export function revokeConfirmedRestore(id: string, pendingId?: string) {
