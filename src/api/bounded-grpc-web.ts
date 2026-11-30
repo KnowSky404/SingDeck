@@ -2,12 +2,13 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import { TAILDROP_DOWNLOAD_LIMIT } from "./taildrop";
 
 const limits = {
+  SubscribeUSBIPServerStatus: { frame: 256 * 1024, total: Infinity },
   SubscribeTaildropInbox: { frame: 256 * 1024, total: Infinity },
   DownloadTaildropFile: { frame: 32 * 1024, total: TAILDROP_DOWNLOAD_LIMIT + 128 * 1024 },
   DeleteTaildropFile: { frame: 4096, total: 8192 },
 } as const;
 
-export function limitTaildropResponse(url: RequestInfo | URL, response: Response): Response {
+export function limitGrpcWebResponse(url: RequestInfo | URL, response: Response): Response {
   if (typeof url !== "string" || !response.ok || !response.body) return response;
   const method = url.split("/").pop();
   if (!method || !Object.hasOwn(limits, method)) return response;
@@ -48,16 +49,16 @@ export function limitTaildropResponse(url: RequestInfo | URL, response: Response
           return;
         }
         if (count !== header.byteLength || trailer || (header[0] !== 0 && header[0] !== 0x80))
-          throw new ConnectError("Invalid Taildrop response frame", Code.DataLoss);
+          throw new ConnectError("Invalid gRPC-Web response frame", Code.DataLoss);
         trailer = header[0] === 0x80;
         const length = new DataView(header.buffer).getUint32(1);
         total += header.byteLength + length;
         if (length > limit.frame || total > limit.total)
-          throw new ConnectError("Taildrop response exceeded its byte limit", Code.ResourceExhausted);
+          throw new ConnectError("gRPC-Web response exceeded its byte limit", Code.ResourceExhausted);
         const frame = new Uint8Array(header.byteLength + length);
         frame.set(header);
         if (await fill(frame, header.byteLength) !== frame.byteLength)
-          throw new ConnectError("Incomplete Taildrop response frame", Code.DataLoss);
+          throw new ConnectError("Incomplete gRPC-Web response frame", Code.DataLoss);
         controller.enqueue(frame);
       } catch (error) {
         controller.error(error);

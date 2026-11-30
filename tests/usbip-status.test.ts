@@ -3,6 +3,8 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
+import { createNativeClient } from "@/api/client";
+import { projectUSBIPServers, USBIP_SERVER_LIMIT } from "@/api/usbip-status";
 import { delay } from "@/api/errors";
 import { InstanceSession } from "@/api/session";
 import { initialSnapshot, type Snapshot } from "@/api/state";
@@ -16,6 +18,8 @@ import {
   ServiceStatusSchema,
   ServiceStatus_Type,
   USBIPServerStatusUpdateSchema,
+  USBBackend,
+  USBDeviceState,
 } from "@/proto/daemon/started_service_pb";
 
 const noop = () => undefined;
@@ -67,11 +71,16 @@ it.each([false, true])("only shows the reported attached count when ready: %s", 
     phase: "connected",
     service: create(ServiceStatusSchema, { status: ServiceStatus_Type.STARTED }),
     serviceActionsReady,
-    usbipServers: [{ tag: "server", deviceCount: 2, attachedCount: 1 }],
+    usbipServers: [{
+      tag: "server", deviceCount: 2, attachedCount: 1, idleCount: 1, unavailableCount: 0, unknownStateCount: 0,
+      backends: { dynamic: 2, linuxSysfs: 0, darwinIOKit: 0, windowsVBoxUSB: 0, unknown: 0 },
+    }],
   });
 
   expect(html).toContain("<dt>Shared devices</dt><dd>2</dd>");
   expect(html.includes("Reported attached devices")).toBe(serviceActionsReady);
+  expect(html.includes("<dt>Idle devices</dt><dd>1</dd>")).toBe(serviceActionsReady);
+  expect(html.includes("<dt>Dynamic</dt><dd>2</dd>")).toBe(serviceActionsReady);
   expect(html.includes("<dt>Reported attached devices</dt><dd>1</dd>")).toBe(serviceActionsReady);
 });
 
@@ -135,4 +144,53 @@ it.each([false, true])("stops USB/IP detail when metadata revalidation fails (in
     session.disconnect();
     vi.useRealTimers();
   }
+});
+
+it("caps USB/IP servers while classifying every reported device and dropping descriptor data", () => {
+  const serverTag = "x".repeat(200);
+  const { servers } = create(USBIPServerStatusUpdateSchema, { servers: [
+    { serverTag, devices: [
+      { backend: USBBackend.USB_BACKEND_DYNAMIC, state: USBDeviceState.USB_DEVICE_STATE_IDLE,
+        descriptor: { serial: "fixture-serial", product: "fixture-product" }, stableId: "fixture-stable", busId: "fixture-bus" },
+      { backend: USBBackend.USB_BACKEND_LINUX_SYSFS, state: USBDeviceState.USB_DEVICE_STATE_ATTACHED },
+      { backend: USBBackend.USB_BACKEND_DARWIN_IOKIT, state: USBDeviceState.USB_DEVICE_STATE_UNAVAILABLE },
+      { backend: USBBackend.USB_BACKEND_WINDOWS_VBOXUSB, state: 20 as USBDeviceState },
+      { backend: 20 as USBBackend, state: USBDeviceState.USB_DEVICE_STATE_IDLE },
+      {},
+    ] },
+    { serverTag: "separate-server", devices: [{ backend: USBBackend.USB_BACKEND_DYNAMIC }] },
+    ...Array.from({ length: USBIP_SERVER_LIMIT }, (_, index) => ({ serverTag: `fixture-${index}` })),
+  ] });
+
+  const result = projectUSBIPServers(servers, (value) => value);
+  expect(result).toHaveLength(USBIP_SERVER_LIMIT);
+  expect(result[0]).toEqual({
+    tag: serverTag.slice(0, 160), deviceCount: 6, idleCount: 3, attachedCount: 1, unavailableCount: 1, unknownStateCount: 1,
+    backends: { dynamic: 1, linuxSysfs: 1, darwinIOKit: 1, windowsVBoxUSB: 1, unknown: 2 },
+  });
+  expect(result[1]).toMatchObject({
+    tag: "separate-server", deviceCount: 1, idleCount: 1, attachedCount: 0,
+    backends: { dynamic: 1, linuxSysfs: 0, darwinIOKit: 0, windowsVBoxUSB: 0, unknown: 0 },
+  });
+  expect(JSON.stringify(result)).not.toMatch(/fixture-(?:serial|product|stable|bus)/);
+});
+
+it("rejects a USB/IP response larger than the frame budget before decoding its payload", async () => {
+  const header = new Uint8Array(5);
+  new DataView(header.buffer).setUint32(1, 256 * 1024 + 1);
+  const pull = vi.fn();
+  const cancel = vi.fn();
+  const client = createNativeClient("http://127.0.0.1:9090", "", async () => new Response(
+    new ReadableStream({
+      start(controller) { controller.enqueue(header); },
+      pull,
+      cancel,
+    }, { highWaterMark: 0 }),
+    { headers: { "content-type": "application/grpc-web+proto" } },
+  ));
+
+  const usbip = client.subscribeUSBIPServerStatus({})[Symbol.asyncIterator]();
+  await expect(usbip.next()).rejects.toMatchObject({ code: Code.ResourceExhausted });
+  expect(pull).not.toHaveBeenCalled();
+  expect(cancel).toHaveBeenCalledOnce();
 });
