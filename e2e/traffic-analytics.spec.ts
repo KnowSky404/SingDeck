@@ -42,8 +42,10 @@ test("analytics separates core and observed traffic, changes the window, and exp
   await windowInput.fill("301");
   await expect(main.getByRole("button", { name: "Apply window" })).toBeDisabled();
   await windowInput.fill("25");
-  await main.getByRole("button", { name: "Apply window" }).click();
-  await expect(main.getByRole("heading", { name: "Observed in the last 25s" })).toBeVisible();
+  await windowInput.press("Enter");
+  await expect(main.getByRole("heading", { name: "Observed in the last 25s" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(main.getByRole("region", { name: "Core traffic rate" }).getByRole("application")).toBeFocused();
 
   await main.getByRole("combobox", { name: "Group traffic by" }).click();
   await expect(page.getByRole("option")).toHaveCount(9);

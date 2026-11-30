@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Download } from "lucide-react";
 import { runtimeStaleIntervals } from "@/api/runtime";
 import { useWorkspace } from "@/app/context";
@@ -52,6 +52,14 @@ export default function TrafficAnalytics() {
   const [draft, setDraft] = useState(String(Math.max(minimumSeconds, windowSeconds)));
   const [clock, setClock] = useState(Date.now);
   const heading = useRef<HTMLHeadingElement>(null);
+  const windowHeading = useRef<HTMLHeadingElement>(null);
+  const focusWindowResult = useRef(false);
+  useLayoutEffect(() => {
+    if (focusWindowResult.current) {
+      focusWindowResult.current = false;
+      windowHeading.current?.focus();
+    }
+  }, [windowSeconds]);
   useEffect(() => {
     heading.current?.focus({ preventScroll: true });
     const timer = setInterval(() => setClock(Date.now()), 1000);
@@ -81,7 +89,9 @@ export default function TrafficAnalytics() {
   const validDraft = Number.isInteger(draftSeconds) && draftSeconds >= minimumSeconds && draftSeconds <= 300;
   const changeWindow = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (validDraft) setWindowSeconds(draftSeconds);
+    if (!validDraft || draftSeconds === seconds) return;
+    focusWindowResult.current = true;
+    setWindowSeconds(draftSeconds);
   };
   const staleCore = lastStatusAt === undefined || snapshot.phase !== "connected" ||
     now - lastStatusAt > profile.preferences.intervalMs * runtimeStaleIntervals ||
@@ -134,7 +144,7 @@ export default function TrafficAnalytics() {
         <Panel title={<h2>{t("Observed this session")}</h2>}>
           <DirectionTotals totals={connectionTraffic.observedSince === undefined ? undefined : connectionTraffic.observedTotal} />
         </Panel>
-        <Panel title={<h2>{t("Observed in the last {seconds}s", { seconds })}</h2>}>
+        <Panel title={<h2 ref={windowHeading} tabIndex={-1}>{t("Observed in the last {seconds}s", { seconds })}</h2>}>
           <DirectionTotals totals={hasSamples || !summary.incomplete ? summary.totals : undefined} />
           <p className="footnote mt-2">{t("Windows group whole updates by receipt time.")}</p>
         </Panel>
