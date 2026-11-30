@@ -565,6 +565,18 @@ const zh: Record<string, string> = {
   "Waiting for Tailscale status…": "正在等待 Tailscale 状态…",
   "No Tailscale endpoints reported.": "核心未报告 Tailscale 端点。",
   "Backend state": "后端状态",
+  "Unread Taildrop files": "未读 Taildrop 文件",
+  "Mark inbox read": "将收件箱标为已读",
+  "Mark inbox read?": "将收件箱标为已读？",
+  "This clears the unread state for this endpoint across dashboards. Files stay in the inbox.":
+    "这会清除该端点在各面板共享的未读状态。文件仍保留在收件箱中。",
+  "Waiting for the core to confirm unread status…": "正在等待核心确认未读状态…",
+  "Taildrop inbox marked as read.": "Taildrop 收件箱已标为已读。",
+  "The core did not confirm the unread state. Check the current count before trying again.":
+    "核心未确认未读状态。重试前请查看当前未读数。",
+  "Marking the Taildrop inbox as read is unavailable on this endpoint.": "此端点无法将 Taildrop 收件箱标为已读。",
+  "Could not mark the Taildrop inbox as read.": "无法将 Taildrop 收件箱标为已读。",
+  "The inbox status changed. Review the current unread count.": "收件箱状态已变化，请查看当前未读数。",
   "Showing up to {count} endpoints.": "最多显示 {count} 个端点。",
   Initializing: "初始化中",
   "In use by another user": "另一用户正在使用",

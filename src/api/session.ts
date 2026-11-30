@@ -3,6 +3,7 @@ import {
   ServiceStatus_Type,
   type Version,
   type TaildropInbox,
+  type TailscaleEndpointStatus,
   type DeprecatedWarning,
   type Group,
   type GroupItem,
@@ -232,6 +233,10 @@ export class InstanceSession {
   private diagnosticScope?: AbortController;
   private connectionBatch?: ConnectionBatchGeneration & { scope: AbortController };
 
+  private tailscaleReadSequence = 0;
+  private tailscaleReadScope?: AbortSignal;
+  private tailscaleReadReferences = new Map<string, { id: number; unread: number }>();
+  private taildropInboxRead?: { tag: string; scope: AbortController };
   private taildropTag = "";
   private taildropSequence = 0;
   private taildropReferences = new Map<string, TaildropReference>();
@@ -293,6 +298,7 @@ export class InstanceSession {
   private update(patch: Partial<Snapshot>, immediate = false) {
     const previous = this.pending;
     this.pending = { ...this.pending, ...patch };
+    if (Object.hasOwn(patch, "tailscaleEndpoints") && !patch.tailscaleEndpoints) this.resetTailscaleReadTargets();
     if (patch.phase === "error" && this.detailChannel === "usbip") {
       this.detailScope?.abort();
       this.pending.usbipServers = undefined;
@@ -300,6 +306,7 @@ export class InstanceSession {
     }
     if (requiresEndpointReadiness(this.detailChannel) && !this.canReadEndpointStatus()) {
       this.detailScope?.abort();
+      if (this.detailChannel === "tailscale") this.resetTailscaleReadTargets();
       if (this.detailChannel === "taildrop") this.resetTaildrop();
       this.pending.tailscaleEndpoints = undefined;
       this.pending.vpnStatus = undefined;
@@ -403,6 +410,7 @@ export class InstanceSession {
     this.connectionOutboundOrdinals.clear();
     this.nextConnectionOutboundOrdinal = 0;
     this.versionReads.clear();
+    this.resetTailscaleReadTargets();
     this.resetTaildrop();
     this.notificationHistory = [];
     this.topologyGeneration++;
@@ -552,6 +560,9 @@ export class InstanceSession {
     if (channel === "taildrop") {
       this.resetTaildrop();
       this.update({ loaded: { ...this.pending.loaded, taildrop: false } });
+    }
+    if (channel === "tailscale") {
+      this.update({ tailscaleEndpoints: undefined, loaded: { ...this.pending.loaded, tailscale: false } });
     }
     if (channel === "connections") {
       if (this.canObserveConnectionTraffic()) this.needsConnectionBaseline = false;
@@ -1268,8 +1279,9 @@ export class InstanceSession {
         } else if (channel === "tailscale") {
           for await (const { endpoints } of this.client.subscribeTailscaleStatus({}, options)) {
             if (parentSignal.aborted || !this.canReadEndpointStatus()) return;
+            scope.signal.throwIfAborted();
             received();
-            this.update({ tailscaleEndpoints: tailscaleEndpoints(endpoints, (value) => this.redactText(value)) });
+            this.applyTailscaleStatus(endpoints, scope.signal);
           }
         } else if (channel === "taildrop") {
           if (!this.canReadEndpointStatus()) return;
@@ -1459,6 +1471,78 @@ export class InstanceSession {
       throw error;
     }
   }
+  private resetTailscaleReadTargets() {
+    this.tailscaleReadScope = undefined;
+    this.tailscaleReadReferences.clear();
+    this.taildropInboxRead?.scope.abort();
+    this.taildropInboxRead = undefined;
+  }
+
+  private applyTailscaleStatus(endpoints: readonly TailscaleEndpointStatus[], signal: AbortSignal) {
+    if (this.tailscaleReadScope !== signal) this.resetTailscaleReadTargets();
+    this.tailscaleReadScope = signal;
+    const references = new Map<string, { id: number; unread: number }>();
+    const rows = tailscaleEndpoints(endpoints, (value) => this.redactText(value), (tag, unread) => {
+      const previous = this.tailscaleReadReferences.get(tag);
+      const reference = previous?.unread === unread ? previous : { id: ++this.tailscaleReadSequence, unread };
+      references.set(tag, reference);
+      return reference.id;
+    });
+    this.tailscaleReadReferences = references;
+    if (this.taildropInboxRead && !references.has(this.taildropInboxRead.tag)) this.taildropInboxRead.scope.abort();
+    this.update({ tailscaleEndpoints: rows });
+  }
+
+  markTaildropInboxRead = async (target: number, expectedUnread: number):
+    Promise<"read" | "unconfirmed" | "unavailable" | "failed" | "stale"> => {
+    const detail = this.detailScope?.signal;
+    const service = this.serviceReadsScope?.signal;
+    const session = this.signal;
+    const status = this.nativeStatusAttempt;
+    const stream = this.tailscaleReadScope;
+    if (
+      this.detailChannel !== "tailscale" || this.snapshot.detailChannel !== "tailscale" ||
+      !detail || detail.aborted || !service || service.aborted || !session || session.aborted ||
+      !status || status.aborted || !stream || stream.aborted || !this.canReadEndpointStatus() ||
+      !this.snapshot.serviceActionsReady || !this.pending.loaded.tailscale ||
+      this.pending.streamErrors.tailscale || this.taildropInboxRead
+    ) return "unavailable";
+    const reference = [...this.tailscaleReadReferences].find(([, row]) => row.id === target);
+    if (
+      !reference || expectedUnread <= 0 || reference[1].unread !== expectedUnread ||
+      !this.snapshot.tailscaleEndpoints?.some((row) => row.taildropReadTarget === target)
+    ) return "stale";
+
+    const [tag] = reference;
+    const scope = new AbortController();
+    const signal = AbortSignal.any([detail, service, session, status, stream, scope.signal]);
+    this.taildropInboxRead = { tag, scope };
+    const deadline = setTimeout(() => scope.abort(), 8000);
+    const confirmed = () => this.tailscaleReadReferences.get(tag)?.unread === 0 &&
+      this.snapshot.tailscaleEndpoints?.some((row) => row.tag === tag && row.unreadFileCount === 0) === true;
+    try {
+      signal.throwIfAborted();
+      await this.runUnary((options) => this.client.markTaildropInboxRead({ endpointTag: tag }, {
+        ...options,
+        timeoutMs: 5000,
+      }), signal);
+      // The core may notify the subscription before delivering the unary acknowledgement.
+      await this.waitForConfirmation(signal, confirmed);
+      return !signal.aborted && confirmed() ? "read" : "unconfirmed";
+    } catch (error) {
+      const { code } = ConnectError.from(error);
+      if (signal.aborted || code === Code.DeadlineExceeded || code === Code.Canceled || code === Code.Unavailable)
+        return "unconfirmed";
+      if (code === Code.NotFound || code === Code.Unimplemented || code === Code.FailedPrecondition ||
+          code === Code.PermissionDenied || code === Code.Unauthenticated) return "unavailable";
+      return "failed";
+    } finally {
+      clearTimeout(deadline);
+      if (this.taildropInboxRead?.scope === scope) this.taildropInboxRead = undefined;
+      scope.abort();
+    }
+  };
+
   private resetTaildrop() {
     this.taildropTransfer?.scope.abort();
     this.taildropTransfer = undefined;
