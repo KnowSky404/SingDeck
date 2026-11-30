@@ -191,7 +191,7 @@ test("manages a persisted instance roster and switches to a fresh connection for
   );
 
   await page.reload();
-  const headings = page.getByRole("heading", { level: 2 });
+  const headings = page.getByRole("list", { name: "Instances", exact: true }).getByRole("heading", { level: 2 });
   await expect(headings).toHaveText(["sing-box instance", "Beta", "Alpha edited"]);
   await expect(alpha.getByRole("img", { name: "Favorite" })).toBeVisible();
   await page.getByRole("link", { name: "Back to connection" }).click();
