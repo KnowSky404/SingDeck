@@ -116,8 +116,10 @@ function openStorage(signal?: AbortSignal) {
     };
     request.onsuccess = () => {
       signal?.removeEventListener("abort", abort);
-      if (signal?.aborted) request.result.close();
-      else resolve(request.result);
+      const database = request.result;
+      database.onversionchange = () => database.close();
+      if (signal?.aborted) database.close();
+      else resolve(database);
     };
     request.onerror = () => {
       signal?.removeEventListener("abort", abort);

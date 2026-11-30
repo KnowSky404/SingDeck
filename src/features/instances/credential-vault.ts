@@ -93,11 +93,8 @@ function openDatabase(signal: AbortSignal, upgrade?: (
       } else reject(signal.reason);
     };
     signal.addEventListener("abort", abort, { once: true });
-    request.onblocked = () => {
-      canceled = true;
-      signal.removeEventListener("abort", abort);
-      reject(new Error("Close other tabs using saved connections, then retry."));
-    };
+    // A transient legacy handle can finish closing within the caller's deadline.
+    // If the deadline expires before the upgrade starts, abort any late upgrade below.
     request.onupgradeneeded = (event) => {
       startedUpgrade = true;
       const transaction = request.transaction!;
@@ -134,16 +131,19 @@ function openDatabase(signal: AbortSignal, upgrade?: (
 function readLegacy(database: IDBDatabase, signal: AbortSignal) {
   signal.throwIfAborted();
   return new Promise<LegacyRecord | undefined>((resolve, reject) => {
-    const request = database.transaction(legacyStore).objectStore(legacyStore).get(legacySlot);
+    const transaction = database.transaction(legacyStore);
+    const request = transaction.objectStore(legacyStore).get(legacySlot);
     const stop = () => reject(signal.reason);
     signal.addEventListener("abort", stop, { once: true });
-    request.onsuccess = () => {
+    // Completing the request does not release the legacy transaction before the upgrade.
+    transaction.oncomplete = () => {
       signal.removeEventListener("abort", stop);
-      resolve(request.result as LegacyRecord | undefined);
+      if (signal.aborted) reject(signal.reason);
+      else resolve(request.result as LegacyRecord | undefined);
     };
-    request.onerror = () => {
+    transaction.onabort = () => {
       signal.removeEventListener("abort", stop);
-      reject(storageFailure());
+      reject(signal.aborted ? signal.reason : storageFailure());
     };
   });
 }
