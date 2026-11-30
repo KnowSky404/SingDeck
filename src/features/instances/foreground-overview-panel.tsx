@@ -76,7 +76,7 @@ type SamplingReport = {
 
 export function ForegroundOverviewPanel({ locked }: { locked: boolean }) {
   const {
-    profile, profiles, snapshot, savedCredentialProfiles, captureInstanceOverviewAuthority,
+    profile, profiles, session, snapshot, savedCredentialProfiles, captureInstanceOverviewAuthority,
     sampleSavedInstance, language, t,
   } = useWorkspace();
   const headingId = useId();
@@ -91,7 +91,7 @@ export function ForegroundOverviewPanel({ locked }: { locked: boolean }) {
   const mounted = useRef(false);
 
   const { phase, service, status, version, runtime } = snapshot;
-  const occupied = profile.mode === "native" && (phase === "connecting" || phase === "connected" || phase === "reconnecting");
+  const occupied = session.hasActiveNativeTransport();
   const stale = useRuntimeStale(snapshot, profile.preferences.intervalMs);
   const observedAt = runtime.lastFrameAt.status;
   const latest = runtime.samples.at(-1);
@@ -126,9 +126,9 @@ export function ForegroundOverviewPanel({ locked }: { locked: boolean }) {
       setVisible(!document.hidden);
       if (document.hidden) discard();
     }
-    function routeChanged() {
+    function routeChanged(event: HashChangeEvent) {
       const run = currentRun.current;
-      if (run && location.hash !== run.route) discard();
+      if (run && new URL(event.newURL).hash !== run.route) discard();
     }
     document.addEventListener("visibilitychange", visibilityChanged);
     window.addEventListener("hashchange", routeChanged);
@@ -178,7 +178,7 @@ export function ForegroundOverviewPanel({ locked }: { locked: boolean }) {
       for (const binding of selected) {
         if (!active()) return;
         update((previous) => ({ ...previous, current: binding.id }));
-        const result = await sampleSavedInstance(binding, run.signal);
+        const result = await sampleSavedInstance(binding, run.signal, active);
         if (!active()) return;
         update((previous) => ({
           ...previous,

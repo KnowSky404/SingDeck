@@ -31,7 +31,7 @@ export interface Workspace extends DisplayPreferences {
   saveProfile: (binding: Profile, endpoint: string, token: string, remember: boolean) => void;
   probeProfile: (binding: Profile, endpoint: string, token: string, signal: AbortSignal) => Promise<Version | undefined>;
   captureInstanceOverviewAuthority: () => AbortSignal;
-  sampleSavedInstance: (binding: Profile, signal: AbortSignal) => Promise<InstanceOverviewResult>;
+  sampleSavedInstance: (binding: Profile, signal: AbortSignal, inForegroundVisit: () => boolean) => Promise<InstanceOverviewResult>;
   connectionFormRevision: number;
   connect: () => void;
   disconnect: () => void;
