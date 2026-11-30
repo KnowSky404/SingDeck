@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, Copy } from "lucide-react";
 import { useWorkspace } from "@/app/context";
-import { hasCurrentConnections } from "@/api/state";
+import { hasCurrentConnections, hasCurrentLogs } from "@/api/state";
 import { safeNativeText } from "@/api/notifications";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,6 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { isLogSourceEndpoint } from "@/features/logs/log-source";
 import { bytes } from "@/lib/format";
 import type { Connection } from "@/proto/daemon/started_service_pb";
 import { redactNativeConnectionText } from "@/lib/native-connection-text";
@@ -32,11 +33,13 @@ function recordedBytes(value: bigint) {
 export function ConnectionInspector({
   connectionId,
   onInspectOutbound,
+  onSearchSourceLogs,
   onClose,
   onCloseAutoFocus,
 }: {
   connectionId: string | null;
   onInspectOutbound: (tag: string, topologyGeneration: number) => void;
+  onSearchSourceLogs: (address: string) => void;
   onClose: () => void;
   onCloseAutoFocus: (event: Event) => void;
 }) {
@@ -53,6 +56,13 @@ export function ConnectionInspector({
   function inspectOutbound() {
     if (canInspectOutbound && session.canInspectReportedOutbound(record.id, tag, snapshot))
       onInspectOutbound(tag, snapshot.topologyGeneration);
+  }
+  const source = record?.source;
+  const canSearchSource = current && hasCurrentLogs(snapshot) && !!source &&
+    isLogSourceEndpoint(source) && redactNativeConnectionText(source, (value) => session.redactText(value)) === source;
+  function searchSourceLogs() {
+    if (canSearchSource && session.canSearchLogSource(record.id, source, snapshot))
+      onSearchSourceLogs(source);
   }
   return (
     <Dialog
@@ -93,6 +103,7 @@ export function ConnectionInspector({
             record={record}
             current={current}
             onInspectOutbound={canInspectOutbound ? inspectOutbound : undefined}
+            onSearchSourceLogs={canSearchSource ? searchSourceLogs : undefined}
           />
         )}
       </DialogContent>
@@ -100,11 +111,12 @@ export function ConnectionInspector({
   );
 }
 
-function ConnectionDetails({ connectionId, record, current, onInspectOutbound }: {
+function ConnectionDetails({ connectionId, record, current, onInspectOutbound, onSearchSourceLogs }: {
   connectionId: string;
   record: Connection;
   current: boolean;
   onInspectOutbound?: () => void;
+  onSearchSourceLogs?: () => void;
 }) {
   const { language, session, snapshot, t } = useWorkspace();
   const [observation, setObservation] = useState<{
@@ -224,10 +236,19 @@ function ConnectionDetails({ connectionId, record, current, onInspectOutbound }:
               ))}
             </ol>
           ) : <p className="text-muted-foreground">{t("Unavailable")}</p>}
-          {onInspectOutbound && (
-            <Button type="button" variant="outline" size="sm" className="justify-self-start" onClick={onInspectOutbound}>
-              {t("View reported outbound")}
-            </Button>
+          {(onInspectOutbound || onSearchSourceLogs) && (
+            <div className="flex flex-wrap gap-2">
+              {onInspectOutbound && (
+                <Button type="button" variant="outline" size="sm" onClick={onInspectOutbound}>
+                  {t("View reported outbound")}
+                </Button>
+              )}
+              {onSearchSourceLogs && (
+                <Button type="button" variant="outline" size="sm" onClick={onSearchSourceLogs}>
+                  {t("Search logs for source address")}
+                </Button>
+              )}
+            </div>
           )}
         </section>
         <dl className="grid gap-3 sm:grid-cols-2">

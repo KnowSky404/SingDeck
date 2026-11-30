@@ -54,6 +54,7 @@ import { cn } from "@/lib/utils";
 import { useDesktopAlerts } from "@/features/notifications/desktop";
 import { authenticationErrorMessage } from "@/api/errors";
 import type { InstanceSession } from "@/api/session";
+import { hasCurrentConnections, hasCurrentLogs } from "@/api/state";
 import type { DefaultWorkspacePage } from "./default-workspace-page";
 
 const Overview = lazy(() => import("@/features/dashboard/page"));
@@ -345,12 +346,19 @@ export default function App() {
     session: InstanceSession;
     pendingPath?: DefaultWorkspacePage;
   }>();
+  const [sourceLogSearch, setSourceLogSearch] = useState<{
+    address: string;
+    scope: AbortSignal;
+    topologyGeneration: number;
+    connectionGeneration: number;
+  }>();
   const subscribeHash = useCallback((listener: () => void) => {
     const onHashChange = (event: HashChangeEvent) => {
       const nextHash = new URL(event.newURL).hash;
+      const previousHash = new URL(event.oldURL).hash;
       // A quick Back can restore the hash before React renders the route that was visited.
-      if (new URL(event.oldURL).hash === "#/proxies" && nextHash !== "#/proxies")
-        setReportedOutbound(undefined);
+      if (previousHash === "#/proxies" && nextHash !== previousHash) setReportedOutbound(undefined);
+      if (previousHash === "#/logs" && nextHash !== previousHash) setSourceLogSearch(undefined);
       if (nextHash && session.profile.mode === "native" && session.getSnapshot().loaded.status) {
         setDefaultPageEntry((entry) => entry?.session === session && !entry.pendingPath ? entry : { session });
       }
@@ -445,6 +453,12 @@ export default function App() {
     reportedOutbound.topologyGeneration === snapshot.topologyGeneration
       ? reportedOutbound : undefined;
   if (reportedOutbound && !currentReportedOutbound) setReportedOutbound(undefined);
+  const currentSourceLogSearch = sourceLogSearch && path === "/logs" && workspaceOpen &&
+    snapshot.serviceActionsReady && hasCurrentConnections(snapshot) && hasCurrentLogs(snapshot) &&
+    sourceLogSearch.scope === session.signal && !sourceLogSearch.scope.aborted &&
+    sourceLogSearch.topologyGeneration === snapshot.topologyGeneration &&
+    sourceLogSearch.connectionGeneration === snapshot.connectionGeneration ? sourceLogSearch : undefined;
+  if (sourceLogSearch && !currentSourceLogSearch) setSourceLogSearch(undefined);
   const inventoryBatch = snapshot.latencyTestSource === "outbounds" &&
     !snapshot.stoppingLatencyTests;
   const inventoryEnabled = Boolean(
@@ -469,15 +483,13 @@ export default function App() {
       ? Overview
       : path === "/traffic"
         ? TrafficAnalytics
-        : path === "/logs"
-          ? Logs
-          : path === "/configuration-health"
-            ? ConfigurationHealth
-            : path === "/runtime-monitor"
-              ? RuntimeMonitor
-              : path === "/settings/usbip"
-                ? USBIPStatus
-                : null;
+        : path === "/configuration-health"
+          ? ConfigurationHealth
+          : path === "/runtime-monitor"
+            ? RuntimeMonitor
+            : path === "/settings/usbip"
+              ? USBIPStatus
+              : null;
   const partial = Object.entries(snapshot.streamErrors).filter(
     ([channel, error]) => channel !== "status" && error,
   );
@@ -611,11 +623,24 @@ export default function App() {
                   }}
                 />
               ) : path === "/connections" ? (
-                <Connections key={pageKey} onInspectOutbound={(tag, topologyGeneration) => {
-                  location.hash = "/proxies";
-                  setShowInventory(true);
-                  setReportedOutbound({ session, tag, topologyGeneration });
-                }} />
+                <Connections
+                  key={pageKey}
+                  onInspectOutbound={(tag, topologyGeneration) => {
+                    location.hash = "/proxies";
+                    setShowInventory(true);
+                    setReportedOutbound({ session, tag, topologyGeneration });
+                  }}
+                  onSearchSourceLogs={(address) => {
+                    const scope = session.signal;
+                    if (!scope || scope.aborted) return;
+                    const { topologyGeneration, connectionGeneration } = session.getSnapshot();
+                    location.hash = "/logs";
+                    setSourceLogSearch({ address, scope, topologyGeneration, connectionGeneration });
+                  }}
+                />
+              ) : path === "/logs" ? (
+                <Logs key={pageKey} sourceAddress={currentSourceLogSearch?.address}
+                  onClearSourceSearch={() => setSourceLogSearch(undefined)} />
               ) : path === "/notifications" ? (
                 <Notifications key={pageKey} desktop={desktopAlerts} />
               ) : diagnosticTool ? (

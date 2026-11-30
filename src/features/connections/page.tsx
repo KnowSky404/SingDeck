@@ -95,8 +95,9 @@ function hasConnectionTime(timestamp: bigint) {
   return timestamp > 0n && timestamp <= 8_640_000_000_000_000n;
 }
 
-export default function Connections({ onInspectOutbound }: {
+export default function Connections({ onInspectOutbound, onSearchSourceLogs }: {
   onInspectOutbound: (tag: string, topologyGeneration: number) => void;
+  onSearchSourceLogs: (address: string) => void;
 }) {
   const { snapshot, session, profile, language, t } = useWorkspace();
   const [filters, setFilters] = useState(defaultConnectionFilters);
@@ -762,6 +763,7 @@ export default function Connections({ onInspectOutbound }: {
       <ConnectionInspector
         connectionId={detailId}
         onInspectOutbound={onInspectOutbound}
+        onSearchSourceLogs={onSearchSourceLogs}
         onClose={() => setDetailId(null)}
         onCloseAutoFocus={(event) => {
           event.preventDefault();

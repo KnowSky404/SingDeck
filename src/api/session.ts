@@ -237,14 +237,18 @@ export class InstanceSession {
       topologyGeneration: this.topologyGeneration,
     };
   }
-  canInspectReportedOutbound(id: string, tag: string, expected: ConnectionBatchGeneration) {
+  private canInspectConnection(expected: ConnectionBatchGeneration) {
     const signal = this.signal;
-    const connection = this.pending.connections.get(id);
     return !!signal && !signal.aborted && this.detailChannel === "connections" &&
-      this.topologyGeneration === expected.topologyGeneration &&
-      this.pending.connectionGeneration === expected.connectionGeneration &&
-      !this.pending.authenticationFailed && this.canRunServiceAction() &&
-      hasCurrentConnections(this.pending) && connection?.closedAt === 0n && connection.outbound === tag;
+      !this.pending.authenticationFailed && this.isCurrentConnectionList(expected);
+  }
+  canInspectReportedOutbound(id: string, tag: string, expected: ConnectionBatchGeneration) {
+    const connection = this.pending.connections.get(id);
+    return this.canInspectConnection(expected) && connection?.closedAt === 0n && connection.outbound === tag;
+  }
+  canSearchLogSource(id: string, address: string, expected: ConnectionBatchGeneration) {
+    return this.canInspectConnection(expected) && hasCurrentLogs(this.pending) &&
+      this.pending.connections.get(id)?.source === address;
   }
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);

@@ -192,6 +192,138 @@ test("restores focus when a live connection moves the focused row off-page", asy
   await expect(search).toBeFocused();
 });
 
+test("searches current logs by the Inspector's exact source address", async ({
+  page,
+  isMobile,
+}) => {
+  if (isMobile) await page.setViewportSize({ width: 320, height: 740 });
+  const sourceAddress = "127.0.0.1:50001";
+  const inbound = "[3928032805 0ms] inbound/mixed[LAN: mixed]: inbound connection from";
+  const exactMatch = `${inbound} ${sourceAddress}`;
+  const naiveMatch = `[3928032806 0ms] inbound/naive[Naive]: [fixture-user] inbound connection from ${sourceAddress}`;
+  const endpointMatch = `[3928032807 0ms] endpoint/wireguard[Fixture]: inbound packet connection from ${sourceAddress}`;
+  const longerPort = `${exactMatch}0`;
+  const logMessages = [
+    exactMatch,
+    naiveMatch,
+    endpointMatch,
+    longerPort,
+    `${inbound} 127.0.0.1:50002`,
+    `${exactMatch} unexpected suffix`,
+    exactMatch.replace("inbound/mixed[LAN: mixed]", "outbound/direct[direct]"),
+    `[3928032808 1ms] inbound/mixed[LAN: mixed]: inbound connection to [unrelated]: inbound connection from ${sourceAddress}`,
+    `[3928032809 1ms] endpoint/wireguard[Fixture]: inbound packet connection to ${sourceAddress}`,
+  ];
+  const mockPath = "/src/mocks/client.ts";
+  const original = "source-match-original";
+  const interrupt = "source-match-interrupt-stream";
+  await page.route(
+    (url) => url.pathname === mockPath && !url.searchParams.has(original),
+    (route) => route.fulfill({
+      contentType: "application/javascript",
+      body: `
+        import { createMockClient as original, MockControl } from "${mockPath}?${original}";
+        import { LogLevel } from "/src/proto/daemon/started_service_pb.ts";
+        export { MockControl };
+        export function createMockClient(control) {
+          const client = original(control);
+          let streamToInterrupt;
+          window.addEventListener(${JSON.stringify(interrupt)}, (event) => { streamToInterrupt = event.detail; });
+          function interruptStream(channel) {
+            if (streamToInterrupt !== channel) return;
+            streamToInterrupt = undefined;
+            throw new Error("Fixture stream interrupted");
+          }
+          return {
+            ...client,
+            async *subscribeConnections(request, options) {
+              for await (const frame of client.subscribeConnections(request, options)) {
+                interruptStream("connections");
+                const events = frame.events.map((event) => event.id === "mock-4" && event.connection
+                  ? { ...event, connection: { ...event.connection, source: "fixture-host.invalid:50003" } }
+                  : event);
+                yield { ...frame, events };
+              }
+            },
+            async *subscribeLog(request, options) {
+              for await (const frame of client.subscribeLog(request, options)) {
+                interruptStream("logs");
+                const initial = frame.reset ? ${JSON.stringify(logMessages)}.map((message) => ({ level: LogLevel.INFO, message })) : [];
+                yield { ...frame, messages: [...initial, ...frame.messages] };
+              }
+            },
+          };
+        }
+      `,
+    }),
+  );
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "Explore demo", exact: true }).click();
+  await page.getByRole("link", { name: "Connections", exact: true }).first().click();
+  const openDetails = (id: string) =>
+    page.getByRole("button", { name: `Details for ${id}`, exact: true }).press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Connection details", exact: true });
+  const lookup = dialog.getByRole("button", { name: "Search logs for source address", exact: true });
+  const search = page.getByRole("textbox", { name: "Search logs", exact: true });
+  const messages = page.getByLabel("Log messages", { exact: true }).locator(".log-message");
+  const notice = page.getByText(
+    "Matching source addresses in retained connection logs. An address may be reused.",
+    { exact: true },
+  );
+
+  await openDetails("mock-4");
+  await expect(dialog.getByText("fixture-host.invalid:50003", { exact: true })).toBeVisible();
+  await expect(lookup).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  await openDetails("mock-2");
+  await lookup.press("Enter");
+  await expect(page).toHaveURL(/\/#\/logs$/);
+  await expect(dialog).toBeHidden();
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue(sourceAddress);
+  await expect(notice).toBeVisible();
+  await expect(messages).toHaveText([exactMatch, naiveMatch, endpointMatch]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  const persisted = await page.evaluate(() =>
+    JSON.stringify({ local: { ...localStorage }, session: { ...sessionStorage }, history: history.state }),
+  );
+  expect(persisted).not.toContain(sourceAddress);
+
+  await search.fill("500010");
+  await expect(notice).toBeHidden();
+  await expect(messages).toHaveText([longerPort]);
+
+  await page.goBack();
+  await openDetails("mock-6");
+  await lookup.press("Enter");
+  await expect(search).toHaveValue("127.0.0.1:50005");
+  await expect(page.getByText("No matching data has been received from this instance.", { exact: true })).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(/\/#\/connections$/);
+  await page.goForward();
+  await expect(page).toHaveURL(/\/#\/logs$/);
+  await expect(search).toHaveValue("");
+  await expect(notice).toBeHidden();
+  await expect(messages.filter({ hasText: longerPort })).toHaveCount(1);
+
+  for (const stream of ["connections", "logs"]) {
+    await page.getByRole("link", { name: "Connections", exact: true }).first().click();
+    await openDetails("mock-2");
+    await lookup.press("Enter");
+    await expect(search).toHaveValue(sourceAddress);
+    await expect(notice).toBeVisible();
+    await page.evaluate(({ name, detail }) => window.dispatchEvent(new CustomEvent(name, { detail })), {
+      name: interrupt,
+      detail: stream,
+    });
+    await expect(search).toHaveValue("");
+    await expect(notice).toBeHidden();
+    await expect(page.getByText("Connected", { exact: true })).toBeVisible();
+  }
+});
+
 test("connection filters compose with search and reset to all active rows", async ({
   page,
   isMobile,

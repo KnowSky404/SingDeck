@@ -379,6 +379,9 @@ const zh: Record<string, string> = {
   Pause: "暂停",
   Resume: "继续",
   "Search logs": "搜索日志",
+  "Search logs for source address": "按源地址搜索日志",
+  "Matching source addresses in retained connection logs. An address may be reused.":
+    "保留的连接日志中匹配的源地址。源地址可能被重复使用。",
   "Search log messages…": "搜索日志内容…",
   "Log level": "日志级别",
   "Log source": "日志来源",

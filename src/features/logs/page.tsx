@@ -24,14 +24,17 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { LogLine } from "./log-line";
-import { logSource } from "./log-source";
+import { logSource, matchesLogSourceAddress } from "./log-source";
 import { LogLevel } from "@/proto/daemon/started_service_pb";
 import { levelName } from "@/lib/format";
 import { useAction } from "@/hooks/use-action";
 
 const logPageSize = 200;
 
-export default function Logs() {
+export default function Logs({ sourceAddress, onClearSourceSearch }: {
+  sourceAddress?: string;
+  onClearSourceSearch: () => void;
+}) {
   const { snapshot, session, t } = useWorkspace();
   const [search, setSearch] = useState(""),
     [level, setLevel] = useState(String(LogLevel.INFO)),
@@ -44,6 +47,10 @@ export default function Logs() {
   const coreClear = useAction();
   const canClearCore = hasCurrentLogs(snapshot) && !coreClear.pending;
   const viewport = useRef<HTMLDivElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (sourceAddress) searchInput.current?.focus({ preventScroll: true });
+  }, [sourceAddress]);
   const searchText = search.toLowerCase();
   const query = useDeferredValue(searchText);
   const logs = paused ?? snapshot.logs;
@@ -52,10 +59,11 @@ export default function Logs() {
     return logs.filter(
       (log) =>
         log.level <= threshold &&
+        (!sourceAddress || matchesLogSourceAddress(log.text, sourceAddress)) &&
         (!query || log.text.toLowerCase().includes(query)) &&
         (source === "all" || logSource(log.text) === source),
     );
-  }, [logs, level, query, source]);
+  }, [logs, level, query, source, sourceAddress]);
   const canCopyOrExport = query === searchText && entries.length > 0;
   const logPage = Math.min(requestedPage, Math.max(0, Math.ceil(entries.length / logPageSize) - 1));
   const pageEnd = entries.length - logPage * logPageSize;
@@ -117,8 +125,10 @@ export default function Logs() {
           <Input
             aria-label={t("Search logs")}
             placeholder={t("Search log messages…")}
-            value={search}
+            ref={searchInput}
+            value={sourceAddress ?? search}
             onChange={(e) => {
+              if (sourceAddress) onClearSourceSearch();
               setSearch(e.target.value);
               setLogPage(0);
             }}
@@ -180,6 +190,11 @@ export default function Logs() {
           </Field>
         </div>
       </div>
+      {sourceAddress && (
+        <p role="status" className="text-sm text-muted-foreground">
+          {t("Matching source addresses in retained connection logs. An address may be reused.")}
+        </p>
+      )}
       {paused && (
         <Notice title={t("View paused")}>
           {t(

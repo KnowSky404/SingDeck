@@ -236,6 +236,71 @@ test.describe("native traffic analytics recovery", () => {
   });
 });
 
+test.describe("native connection log source lookup", () => {
+  test.use({ mobileCore: true });
+
+  test("finds the source log of one of two loopback connections to the same destination", async ({
+    page, isMobile, core: { secret },
+  }) => {
+    if (isMobile) await page.setViewportSize({ width: 320, height: 740 });
+    const origin = "http://127.0.0.1:19190";
+    const target = createServer((_, response) => {
+      response.writeHead(200, { "Content-Type": "application/octet-stream" });
+      response.flushHeaders();
+    });
+    target.listen(0, "127.0.0.1");
+    await once(target, "listening");
+    const address = target.address();
+    if (!address || typeof address === "string") throw new Error("Missing loopback target");
+    const destination = `127.0.0.1:${address.port}`;
+    const traffic = ["first", "second"].map((path) => {
+      const connection = request({ hostname: "127.0.0.1", port: 19180, path: `http://${destination}/${path}` },
+        (reply) => reply.resume());
+      connection.on("error", () => {});
+      return connection;
+    });
+    try {
+      await page.goto(`${origin}/dashboard/#/connections`);
+      await page.getByLabel("Bearer token", { exact: true }).fill(secret);
+      await page.getByRole("button", { name: "Connect", exact: true }).click();
+      const connections = page.getByRole("main");
+      await expect(connections.getByRole("heading", { name: "Connections", exact: true })).toBeVisible();
+      for (const connection of traffic) connection.end();
+      await connections.getByRole("textbox", { name: "Search connections", exact: true }).fill(destination);
+      const rows = connections.getByRole("row").filter({ hasText: destination });
+      await expect(rows).toHaveCount(2);
+      await rows.first().getByRole("button", { name: /^Details for / }).press("Enter");
+      const dialog = page.getByRole("dialog", { name: "Connection details", exact: true });
+      const sourceField = dialog.locator("dt").filter({ hasText: /^Source address$/ })
+        .locator("..").locator("dd");
+      await expect(sourceField).toHaveCount(1);
+      const source = (await sourceField.textContent())?.trim();
+      if (!source) throw new Error("Missing reported source");
+      const fixtureSources = traffic.map(({ socket }) => `127.0.0.1:${socket?.localPort}`);
+      expect(new Set(fixtureSources).size).toBe(2);
+      expect(fixtureSources).toContain(source);
+      await dialog.getByRole("button", { name: "Search logs for source address", exact: true }).press("Enter");
+      await expect(page).toHaveURL(`${origin}/dashboard/#/logs`);
+      const search = page.getByRole("textbox", { name: "Search logs", exact: true });
+      await expect(search).toBeFocused();
+      await expect(search).toHaveValue(source);
+      const messages = page.getByLabel("Log messages", { exact: true }).locator(".log-message");
+      await expect(messages).toHaveCount(1);
+      expect((await messages.textContent())?.endsWith(`inbound connection from ${source}`)).toBe(true);
+      const persisted = await page.evaluate(() => JSON.stringify({
+        local: { ...localStorage },
+        session: { ...sessionStorage },
+        history: history.state,
+      }));
+      expect(persisted.includes(source)).toBe(false);
+    } finally {
+      for (const connection of traffic) connection.destroy();
+      target.closeAllConnections();
+      await new Promise<void>((closed) => target.close(() => closed()));
+    }
+  });
+});
+
 test("browser waits for native status before applying a blank default workspace route", async ({
   page,
   core: { secret },
