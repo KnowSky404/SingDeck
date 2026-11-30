@@ -127,7 +127,11 @@ The official sing-box 1.14.0 loopback browser suite exercises the built-in dashb
 
 A standalone Chromium probe used the existing HTTP gRPC-Web client against two authenticated official sing-box 1.14.0/Service API 4 cores on distinct loopback origins. It opened one probe at a time. Each performed one `GetVersion` and read the first `SubscribeStatus` frame with a 4.5-second overall per-profile deadline, then canceled that stream. The samples reported memory, goroutines, traffic tracking and zero inbound and outbound connections. The two local version-plus-first-frame measurements were 26 ms and 13 ms.
 
-A third loopback origin had no listener. It produced one version attempt and an unavailable result. The browser observed five RPC requests in total, two canceled Status streams and zero warning calls. The product overview and acceptance of its integrated browser flow remain pending. [Overview acceptance criteria](native-api-enhancement-plan.md#phase-3--multi-instance-management)
+A third loopback origin had no listener. It produced one version attempt and an unavailable result. The browser observed five RPC requests in total, two canceled Status streams and zero warning calls.
+
+The integrated production build at `133b7df` passed on desktop and 320 px Chromium 159.0.8154.6 against two official sing-box 1.14.0/API 4 loopback cores. Active instance A stayed connected without extra RPCs. Sampling B sent one `GetVersion` and one `SubscribeStatus`, read the first frame and canceled the stream. A saved profile sharing A's origin was deferred. Canceling a held B sample stopped the request. The fixture compared browser storage and the encrypted vault before and after, including the startup selection. All digests matched. The build emitted 56 files with a sorted manifest SHA-256 of `ed87f563342a6c0a151130f4897bf36ffac86e0eaa13d3aa0d825daef8f96792`.
+
+Synthetic browser cases cover the two-instance limit, sequential admission, incompatible API metadata, route exit, peer revocation, a hidden document before its event and a terminal Status error with surviving native streams. Unit cases use the real gRPC-Web transport against binary fixtures to verify exact locked fetch dispatch and cancellation across a delayed transport setup. [Browser cases](../e2e/instance-overview.spec.ts) · [Unit cases](../tests/instance-overview.test.ts) · [Overview acceptance criteria](native-api-enhancement-plan.md#phase-3--multi-instance-management)
 
 ## Phase 4 — Tailscale endpoint status
 
