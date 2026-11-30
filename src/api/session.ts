@@ -221,6 +221,9 @@ export class InstanceSession {
     this.secret = normalizeBearerToken(secret);
   }
   getSnapshot = () => this.snapshot;
+  get currentNotificationSequence() {
+    return this.notificationSequence;
+  }
   isCurrentConnectionList(expected: ConnectionBatchGeneration) {
     return this.topologyGeneration === expected.topologyGeneration &&
       this.pending.connectionGeneration === expected.connectionGeneration &&
