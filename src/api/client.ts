@@ -19,6 +19,7 @@ export type SingBoxClient = Pick<
   | "clearLogs"
   | "subscribeNotifications"
   | "subscribeTailscaleStatus"
+  | "markTaildropInboxRead"
   | "subscribeTaildropInbox"
   | "downloadTaildropFile"
   | "deleteTaildropFile"

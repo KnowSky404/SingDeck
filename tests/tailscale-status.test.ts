@@ -13,6 +13,7 @@ import {
   TailscaleStatusUpdateSchema,
   VersionSchema,
 } from "@/proto/daemon/started_service_pb";
+import { EmptySchema } from "@bufbuild/protobuf/wkt";
 
 it("projects only bounded labels and the pinned backend states", () => {
   const states = [
@@ -36,6 +37,235 @@ it("projects only bounded labels and the pinned backend states", () => {
   expect(result.slice(states.length, states.length + 6)).toEqual(
     Array.from({ length: 6 }, () => ({ tag: "[redacted]", state: "Unknown" })),
   );
+});
+
+function fileCapableEndpoint(endpointTag: string, unreadFileCount: number) {
+  return { endpointTag, backendState: "Running", canShareFiles: true, unreadFileCount };
+}
+
+it("projects only valid unread counts for bounded, unambiguous file-capable endpoints", () => {
+  const composed = "caf\u00e9";
+  const register = vi.fn(() => 7);
+  const endpoints = [
+    fileCapableEndpoint("available", 0),
+    fileCapableEndpoint("full", 0x7fffffff),
+    ...[-1, NaN, Infinity, 0.5, 0x80000000].map((count, index) => fileCapableEndpoint(`invalid-${index}`, count)),
+    { ...fileCapableEndpoint("stopped", 1), backendState: "Stopped" },
+    { ...fileCapableEndpoint("no-file-capability", 1), canShareFiles: false },
+    ...["", " trimmed", "x".repeat(161), "bad\u202etag", "tskey-auth-fixture", "fixture%20token",
+      "duplicate", "duplicate", "same label", "same  label", composed, composed.normalize("NFD")]
+      .map((tag) => fileCapableEndpoint(tag, 1)),
+  ];
+  const redact = (text: string) => text.replaceAll("fixture token", "[redacted]");
+  const rows = tailscaleEndpoints(endpoints, redact, register);
+  expect(rows.slice(0, 2)).toEqual([
+    { tag: "available", state: "Running", unreadFileCount: 0 },
+    { tag: "full", state: "Running", unreadFileCount: 0x7fffffff, taildropReadTarget: 7 },
+  ]);
+  expect(rows.slice(2).every((row) => row.unreadFileCount === undefined && row.taildropReadTarget === undefined))
+    .toBe(true);
+  expect(register.mock.calls).toEqual([["available", 0], ["full", 0x7fffffff]]);
+
+  register.mockClear();
+  const bounded = Array.from({ length: TAILSCALE_ENDPOINT_LIMIT }, (_, index) => fileCapableEndpoint(`endpoint-${index}`, 3));
+  expect(tailscaleEndpoints(bounded, redact, register).at(-1)).toMatchObject({ unreadFileCount: 3, taildropReadTarget: 7 });
+  register.mockClear();
+  const truncated = tailscaleEndpoints([...bounded, bounded[0]], redact, register);
+  expect(truncated).toHaveLength(TAILSCALE_ENDPOINT_LIMIT);
+  expect(truncated[0]).toEqual({ tag: "endpoint-0", state: "Running" });
+  expect(register).not.toHaveBeenCalled();
+});
+
+type MarkInboxRead = ReturnType<typeof createMockClient>["markTaildropInboxRead"];
+
+function observeTaildropUnread(mark: MarkInboxRead) {
+  let endpoints = [fileCapableEndpoint("receiver-a", 1), fileCapableEndpoint("receiver-b", 2)];
+  let reports = gate();
+  const mock = createMockClient();
+  const tailscale = vi.fn<typeof mock.subscribeTailscaleStatus>(async function* (_, options) {
+    const signal = options!.signal!;
+    const stopped = new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+    while (!signal.aborted) {
+      const next = reports.promise;
+      yield create(TailscaleStatusUpdateSchema, { endpoints });
+      await Promise.race([next, stopped]);
+    }
+  });
+  const markRead = vi.fn(mark);
+  const session = new InstanceSession({ ...mock, subscribeTailscaleStatus: tailscale, markTaildropInboxRead: markRead }, defaultProfile);
+  const report = (rows: typeof endpoints) => {
+    const previous = reports;
+    reports = gate();
+    endpoints = rows;
+    previous.release();
+  };
+  const readTarget = () => session.getSnapshot().tailscaleEndpoints?.[0]?.taildropReadTarget;
+  return { session, tailscale, markRead, report, readTarget };
+}
+
+it.each([true, false])("requires both acknowledgement and a fresh subscribed zero (zero first: %s)", async (zeroFirst) => {
+  vi.useFakeTimers();
+  const ack = gate();
+  const { session, tailscale, markRead, report, readTarget } = observeTaildropUnread(async () => {
+    await ack.promise;
+    return create(EmptySchema);
+  });
+  try {
+    session.connect();
+    session.setDetailChannel("tailscale");
+    await vi.advanceTimersByTimeAsync(500);
+    const target = readTarget()!;
+    await expect(session.markTaildropInboxRead(target, 2)).resolves.toBe("stale");
+    expect(markRead).not.toHaveBeenCalled();
+
+    report([fileCapableEndpoint("receiver-a", 1), fileCapableEndpoint("receiver-b", 2)]);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(readTarget()).toBe(target);
+
+    const finished = vi.fn();
+    const action = session.markTaildropInboxRead(target, 1).then(finished);
+    expect(markRead).toHaveBeenCalledExactlyOnceWith({ endpointTag: "receiver-a" }, {
+      signal: expect.any(AbortSignal),
+      timeoutMs: 5000,
+    });
+    await expect(session.markTaildropInboxRead(target, 1)).resolves.toBe("unavailable");
+    expect(session.getSnapshot().tailscaleEndpoints?.[0]?.unreadFileCount).toBe(1);
+
+    const zero = () => report([fileCapableEndpoint("receiver-a", 0), fileCapableEndpoint("receiver-b", 2)]);
+    if (zeroFirst) zero();
+    else ack.release();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(finished).not.toHaveBeenCalled();
+    expect(session.getSnapshot().tailscaleEndpoints?.[0]?.unreadFileCount).toBe(zeroFirst ? 0 : 1);
+
+    if (zeroFirst) ack.release();
+    else zero();
+    await vi.advanceTimersByTimeAsync(150);
+    await action;
+    expect(finished).toHaveBeenCalledExactlyOnceWith("read");
+    expect(session.getSnapshot().tailscaleEndpoints).toMatchObject([
+      { unreadFileCount: 0 }, { unreadFileCount: 2 },
+    ]);
+    await expect(session.markTaildropInboxRead(target, 1)).resolves.toBe("stale");
+    expect(tailscale).toHaveBeenCalledTimes(1);
+    expect(markRead).toHaveBeenCalledTimes(1);
+  } finally {
+    session.disconnect();
+    ack.release();
+    vi.useRealTimers();
+  }
+});
+
+it("rejects an old confirmation after another client clears unread or the detail scope is replaced", async () => {
+  vi.useFakeTimers();
+  const { session, markRead, report, readTarget } = observeTaildropUnread(async () => create(EmptySchema));
+  try {
+    session.connect();
+    session.setDetailChannel("tailscale");
+    await vi.advanceTimersByTimeAsync(500);
+    const target = readTarget()!;
+    report([fileCapableEndpoint("receiver-a", 2)]);
+    await vi.advanceTimersByTimeAsync(150);
+    const changed = readTarget()!;
+    expect(changed).toBeGreaterThan(target);
+    await expect(session.markTaildropInboxRead(target, 1)).resolves.toBe("stale");
+
+    report([fileCapableEndpoint("receiver-a", 0)]);
+    // The latest frame invalidates the target before the coalesced render publishes zero.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readTarget()).toBe(changed);
+    await expect(session.markTaildropInboxRead(changed, 2)).resolves.toBe("stale");
+
+    report([fileCapableEndpoint("receiver-a", 1)]);
+    await vi.advanceTimersByTimeAsync(150);
+    const next = readTarget()!;
+    expect(next).toBeGreaterThan(target);
+    session.setDetailChannel("connections");
+    await expect(session.markTaildropInboxRead(next, 1)).resolves.toBe("unavailable");
+    session.setDetailChannel("tailscale");
+    await vi.advanceTimersByTimeAsync(150);
+    expect(readTarget()).toBeGreaterThan(next);
+    await expect(session.markTaildropInboxRead(next, 1)).resolves.toBe("stale");
+    expect(markRead).not.toHaveBeenCalled();
+  } finally {
+    session.disconnect();
+    vi.useRealTimers();
+  }
+});
+
+it("treats an acknowledged operation without zero as unconfirmed and drops an ambiguous target in flight", async () => {
+  vi.useFakeTimers();
+  const { session, markRead, report, readTarget } = observeTaildropUnread(async () => create(EmptySchema));
+  try {
+    session.connect();
+    session.setDetailChannel("tailscale");
+    await vi.advanceTimersByTimeAsync(500);
+    const target = readTarget()!;
+    const action = session.markTaildropInboxRead(target, 1);
+    await vi.advanceTimersByTimeAsync(8000);
+    await expect(action).resolves.toBe("unconfirmed");
+    expect(session.getSnapshot().tailscaleEndpoints?.[0]?.unreadFileCount).toBe(1);
+    expect(markRead.mock.calls[0][1]?.signal?.aborted).toBe(true);
+
+    const interrupted = session.markTaildropInboxRead(target, 1);
+    report([fileCapableEndpoint("receiver-a", 1), fileCapableEndpoint("receiver-a", 0)]);
+    await vi.advanceTimersByTimeAsync(150);
+    await expect(interrupted).resolves.toBe("unconfirmed");
+    expect(markRead.mock.calls[1][1]?.signal?.aborted).toBe(true);
+    expect(readTarget()).toBeUndefined();
+  } finally {
+    session.disconnect();
+    vi.useRealTimers();
+  }
+});
+
+it("aborts the pending unary on route exit and cannot confirm from a later visit", async () => {
+  vi.useFakeTimers();
+  const { session, markRead, report, readTarget } = observeTaildropUnread(async (_, options) => {
+    await delay(60_000, options!.signal!);
+    return create(EmptySchema);
+  });
+  try {
+    session.connect();
+    session.setDetailChannel("tailscale");
+    await vi.advanceTimersByTimeAsync(500);
+    const action = session.markTaildropInboxRead(readTarget()!, 1);
+    session.setDetailChannel("connections");
+    expect(markRead.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    report([fileCapableEndpoint("receiver-a", 0)]);
+    session.setDetailChannel("tailscale");
+    await vi.advanceTimersByTimeAsync(150);
+    await expect(action).resolves.toBe("unconfirmed");
+    expect(session.getSnapshot().tailscaleEndpoints?.[0]?.unreadFileCount).toBe(0);
+    expect(markRead).toHaveBeenCalledOnce();
+  } finally {
+    session.disconnect();
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  [Code.Unimplemented, "unavailable"],
+  [Code.PermissionDenied, "unavailable"],
+  [Code.DeadlineExceeded, "unconfirmed"],
+  [Code.Internal, "failed"],
+] as const)("returns a fixed outcome on unary error %s and retains the subscribed count", async (code, outcome) => {
+  vi.useFakeTimers();
+  const { session, markRead, readTarget } = observeTaildropUnread(async () => {
+    throw new ConnectError("private endpoint returned by core", code);
+  });
+  try {
+    session.connect();
+    session.setDetailChannel("tailscale");
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(session.markTaildropInboxRead(readTarget()!, 1)).resolves.toBe(outcome);
+    expect(markRead).toHaveBeenCalledOnce();
+    expect(session.getSnapshot().tailscaleEndpoints?.[0]?.unreadFileCount).toBe(1);
+    expect(JSON.stringify(session.getSnapshot().streamErrors)).not.toContain("private endpoint");
+  } finally {
+    session.disconnect();
+    vi.useRealTimers();
+  }
 });
 
 it("uses one detail slot, drops private fields and late frames, and distinguishes an empty report", async () => {
