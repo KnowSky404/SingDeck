@@ -1,5 +1,5 @@
 import { Code, ConnectError } from "@connectrpc/connect";
-import type { DownloadTaildropFileChunk, TaildropFile } from "@/proto/daemon/started_service_pb";
+import type { DownloadTaildropFileChunk, TaildropFile, TaildropReceivingFile } from "@/proto/daemon/started_service_pb";
 import { safeNativeText } from "./notifications";
 
 export const TAILDROP_DOWNLOAD_LIMIT = 8 * 1024 * 1024;
@@ -13,10 +13,19 @@ export type TaildropRow = {
   label: string;
   size: bigint;
 };
+export type TaildropReceivingRow = {
+  id: number;
+  label: string;
+  sender?: string;
+  size?: bigint;
+  receivedBytes: bigint;
+};
 export type TaildropInboxView = {
   endpoint: string;
   files: TaildropRow[];
   omitted: number;
+  receiving: TaildropReceivingRow[];
+  receivingOmitted: number;
 };
 export type TaildropActionState =
   | "downloading" | "ready" | "canceled" | "download-failed"
@@ -38,6 +47,17 @@ function isTaildropFilename(name: string, redact: (value: string) => string) {
     taildropLabel(name, redact) === name;
 }
 
+function ambiguousTaildropLabels(files: readonly { name: string }[]) {
+  const ambiguousLabels = new Set<string>();
+  const distinctLabels = new Set<string>();
+  for (const { name } of files) {
+    const label = taildropDisplayKey(name);
+    if (distinctLabels.has(label)) ambiguousLabels.add(label);
+    else distinctLabels.add(label);
+  }
+  return ambiguousLabels;
+}
+
 export type TaildropReference = Pick<TaildropFile, "name" | "size" | "modifiedAt"> & { id: number };
 
 export function projectTaildropFiles(
@@ -46,14 +66,7 @@ export function projectTaildropFiles(
   nextId: () => number,
   redact: (value: string) => string,
 ) {
-  const ambiguousLabels = new Set<string>();
-  const distinctLabels = new Set<string>();
-  for (const { name } of files) {
-    const label = taildropDisplayKey(name);
-    if (distinctLabels.has(label)) ambiguousLabels.add(label);
-    else distinctLabels.add(label);
-  }
-
+  const ambiguousLabels = ambiguousTaildropLabels(files);
   const references = new Map<string, TaildropReference>();
   for (const { name, size, modifiedAt } of files) {
     if (references.size === TAILDROP_INBOX_LIMIT) break;
@@ -67,6 +80,44 @@ export function projectTaildropFiles(
   return {
     references,
     rows: [...references.values()].map(({ id, name, size }) => ({ id, label: name, size })),
+    omitted: files.length - references.size,
+  };
+}
+
+export type TaildropReceivingReference = Pick<TaildropReceivingFile, "name" | "senderID" | "receivedBytes"> &
+  Pick<TaildropReceivingRow, "id" | "sender" | "size">;
+
+export function projectTaildropReceiving(
+  files: readonly TaildropReceivingFile[],
+  previous: ReadonlyMap<string, TaildropReceivingReference>,
+  nextId: () => number,
+  redact: (value: string) => string,
+) {
+  // Names colliding in the full frame remain ambiguous even outside the display limit.
+  const ambiguousLabels = ambiguousTaildropLabels(files);
+  const references = new Map<string, TaildropReceivingReference>();
+  for (const { name, senderID, senderName, receivedBytes, size } of files) {
+    if (references.size === TAILDROP_INBOX_LIMIT) break;
+    if (
+      ambiguousLabels.has(taildropDisplayKey(name)) ||
+      !isTaildropFilename(name, redact) || !isTaildropFilename(senderID, redact) ||
+      size < -1n || receivedBytes < 0n || (size >= 0n && receivedBytes > size)
+    ) continue;
+    const label = taildropLabel(senderName, redact);
+    const sender = label && label !== "[redacted]" && !label.includes(senderID) ? label : undefined;
+    // v1.14.0 reports -1 when the sender did not declare an HTTP content length.
+    const total = size === -1n ? undefined : size;
+    const key = JSON.stringify([senderID, name]);
+    const last = previous.get(key);
+    const id = last && last.sender === sender && last.size === total && last.receivedBytes <= receivedBytes
+      ? last.id : nextId();
+    references.set(key, { id, name, senderID, sender, size: total, receivedBytes });
+  }
+  return {
+    references,
+    rows: [...references.values()].map<TaildropReceivingRow>(({ id, name, sender, size, receivedBytes }) => ({
+      id, label: name, ...(sender && { sender }), ...(size !== undefined && { size }), receivedBytes,
+    })),
     omitted: files.length - references.size,
   };
 }

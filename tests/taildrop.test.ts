@@ -1,13 +1,21 @@
-import { create, toBinary } from "@bufbuild/protobuf";
-import { Code } from "@connectrpc/connect";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { EmptySchema } from "@bufbuild/protobuf/wkt";
+import { Code, ConnectError } from "@connectrpc/connect";
 import { expect, it, vi } from "vitest";
 import { createNativeClient } from "@/api/client";
 import { delay } from "@/api/errors";
 import { InstanceSession } from "@/api/session";
-import { projectTaildropFiles, readTaildropDownload, TAILDROP_DOWNLOAD_LIMIT } from "@/api/taildrop";
+import { projectTaildropFiles, projectTaildropReceiving, readTaildropDownload, TAILDROP_DOWNLOAD_LIMIT } from "@/api/taildrop";
 import { defaultProfile } from "@/features/instances/profiles";
 import { createMockClient } from "@/mocks/client";
-import { DownloadTaildropFileChunkSchema, TaildropFileSchema, TaildropInboxSchema } from "@/proto/daemon/started_service_pb";
+import {
+  CancelTaildropReceivingRequestSchema,
+  DownloadTaildropFileChunkSchema,
+  TaildropFileSchema,
+  TaildropInboxSchema,
+  TaildropReceivingFileSchema,
+  type TaildropInbox,
+} from "@/proto/daemon/started_service_pb";
 
 it("keeps bounded actionable Taildrop rows with exact identities and drops unsafe or ambiguous names", () => {
   const make = (name: string) => create(TaildropFileSchema, { name, size: 3n, modifiedAt: 10n, senderName: "private sender" });
@@ -46,6 +54,44 @@ it("leaves every visually equivalent Taildrop filename unactionable until its la
   expect(updated.rows).toEqual([{ label: exact, id: 2, size: 1n }]);
   expect([...updated.references.keys()]).toEqual([exact]);
   expect(updated.references.get(exact)?.name).toBe(exact);
+});
+
+function receivingFile(name: string, receivedBytes = 20n, senderID = "node-private-a") {
+  return create(TaildropReceivingFileSchema, { name, size: 300n, receivedBytes, senderID, senderName: "Fixture sender" });
+}
+
+it("bounds receiving rows and keeps private sender identities out of safe progress labels", () => {
+  const composed = "caf\u00e9.dat";
+  const redact = (text: string) => text.replaceAll("fixture token", "[redacted]");
+  let sequence = 0;
+  const unknown = { ...receivingFile("unknown.dat"), size: -1n, senderName: "fixture%20token" };
+  const huge = { ...receivingFile("large.dat"), size: 2n ** 62n, receivedBytes: 2n ** 60n, senderName: "node-private-a" };
+  const valid = [
+    receivingFile("current.dat"), unknown, huge,
+    ...Array.from({ length: 98 }, (_, index) => receivingFile(`valid-${index}.dat`)),
+  ];
+  const invalid = [
+    receivingFile(""), receivingFile("spaces.dat "), receivingFile("bad\u202ename"), receivingFile("a/b"),
+    receivingFile("secret.dat", 4n, ""), receivingFile("unsafe.dat", 4n, "fixture%20token"),
+    receivingFile("too-much.dat", 400n), receivingFile("negative.dat", -1n),
+    { ...receivingFile("bad-length.dat"), size: -2n },
+    receivingFile("overlap.dat"), receivingFile("overlap.dat", 24n, "other-node"),
+    receivingFile(composed), receivingFile(composed.normalize("NFD")),
+    receivingFile("two spaces.dat"), receivingFile("two  spaces.dat"),
+  ];
+  const projected = projectTaildropReceiving([...valid, ...invalid], new Map(), () => ++sequence, redact);
+  expect(projected.omitted).toBe(invalid.length + 1);
+  expect(projected.rows).toHaveLength(100);
+  expect(projected.rows.slice(0, 3)).toEqual([
+    { id: 1, label: "current.dat", sender: "Fixture sender", size: 300n, receivedBytes: 20n },
+    { id: 2, label: "unknown.dat", receivedBytes: 20n },
+    { id: 3, label: "large.dat", size: 2n ** 62n, receivedBytes: 2n ** 60n },
+  ]);
+  const collisionPastCap = projectTaildropReceiving([
+    ...valid, receivingFile("current.dat", 10n, "other-node"),
+  ], projected.references, () => ++sequence, redact);
+  expect(collisionPastCap.rows.some((row) => row.label === "current.dat")).toBe(false);
+  expect(collisionPastCap.rows).toHaveLength(100);
 });
 
 it("validates the declared length, every data frame, and the completed Taildrop response", async () => {
@@ -121,6 +167,23 @@ it("sets and enforces the common 10-second unary deadline for Taildrop deletion"
   }
 });
 
+it("encodes the exact Taildrop cancellation fields and rejects oversized unary envelopes", async () => {
+  const request = { endpointTag: "receiver", senderID: "node-private-a", name: "delimited + caf\u00e9.dat".normalize("NFD") };
+  const fetch = vi.fn<typeof globalThis.fetch>(async (_, init) => {
+    const body = init?.body as Uint8Array;
+    expect(fromBinary(CancelTaildropReceivingRequestSchema, body.subarray(5)))
+      .toMatchObject(request);
+    const response = new Uint8Array(5);
+    new DataView(response.buffer).setUint32(1, 4097);
+    return new Response(response, { headers: { "content-type": "application/grpc-web+proto" } });
+  });
+  const client = createNativeClient("http://127.0.0.1:9090", "", fetch);
+  await expect(client.cancelTaildropReceiving(request)).rejects.toMatchObject({ code: Code.ResourceExhausted });
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(
+    "http://127.0.0.1:9090/daemon.StartedService/CancelTaildropReceiving", expect.anything(),
+  );
+});
+
 it("rejects stale Taildrop actions and waits for a live matching inbox after delete acknowledgement", async () => {
   vi.useFakeTimers();
   const client = createMockClient();
@@ -170,6 +233,259 @@ it("rejects stale Taildrop actions and waits for a live matching inbox after del
     expect(stream.mock.calls[0][1]?.signal?.aborted).toBe(true);
     expect(session.getSnapshot().taildropInbox).toBeUndefined();
     expect(session.getSnapshot().taildropAction).toBeUndefined();
+  } finally {
+    session.disconnect();
+    vi.useRealTimers();
+  }
+});
+
+function gate() {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => { release = resolve; });
+  return { promise, release };
+}
+
+type CancelReceiving = ReturnType<typeof createMockClient>["cancelTaildropReceiving"];
+
+function observeTaildropReceiving(cancel: CancelReceiving, initialEndpoint = "receiver") {
+  const make = (receiving: TaildropInbox["receiving"], endpointTag = initialEndpoint) => create(TaildropInboxSchema, {
+    endpointTag, receiving,
+    files: [{ name: "completed.dat", size: 3n, modifiedAt: 1n }],
+  });
+  let inbox = make([receivingFile("active.dat"), receivingFile("neighbor.dat")]);
+  let reports = gate();
+  const mock = createMockClient();
+  const stream = vi.fn<typeof mock.subscribeTaildropInbox>(async function* (_, options) {
+    const signal = options!.signal!;
+    const stopped = new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+    while (!signal.aborted) {
+      const next = reports.promise;
+      yield inbox;
+      await Promise.race([next, stopped]);
+    }
+  });
+  const cancelReceiving = vi.fn(cancel);
+  const download = vi.fn(mock.downloadTaildropFile);
+  const remove = vi.fn<typeof mock.deleteTaildropFile>(async (_, options) => {
+    await delay(60_000, options!.signal!);
+    return create(EmptySchema);
+  });
+  const session = new InstanceSession({
+    ...mock, subscribeTaildropInbox: stream, cancelTaildropReceiving: cancelReceiving,
+    downloadTaildropFile: download, deleteTaildropFile: remove,
+  }, defaultProfile);
+  const report = (rows: TaildropInbox["receiving"], endpoint?: string) => {
+    const previous = reports;
+    reports = gate();
+    inbox = make(rows, endpoint);
+    previous.release();
+  };
+  const visible = () => session.getSnapshot().taildropInbox!;
+  return { session, stream, cancelReceiving, download, remove, report, visible };
+}
+
+it.each([true, false])("requires both a cancellation acknowledgement and exact subscribed absence (absence first: %s)", async (absenceFirst) => {
+  vi.useFakeTimers();
+  const ack = gate();
+  const { session, stream, cancelReceiving, download, remove, report, visible } = observeTaildropReceiving(async () => {
+    await ack.promise;
+    return create(EmptySchema);
+  });
+  try {
+    session.connect();
+    session.setDetailChannel("taildrop");
+    await vi.advanceTimersByTimeAsync(500);
+    const target = visible().receiving[0].id;
+    const completed = visible().files[0].id;
+    const neighbor = receivingFile("neighbor.dat", 30n);
+    report([neighbor, receivingFile("active.dat", 40n)]);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(visible().receiving[1]).toMatchObject({ id: target, receivedBytes: 40n });
+
+    const finished = vi.fn();
+    const action = session.cancelTaildropReceiving(target).then(finished);
+    expect(cancelReceiving).toHaveBeenCalledExactlyOnceWith({
+      endpointTag: "receiver", senderID: "node-private-a", name: "active.dat",
+    }, { signal: expect.any(AbortSignal), timeoutMs: 5000 });
+    await expect(session.cancelTaildropReceiving(target)).resolves.toBe("unavailable");
+    await session.downloadTaildrop(completed);
+    await session.deleteTaildrop(completed);
+    expect(download).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    expect(visible().receiving).toHaveLength(2);
+
+    const absent = () => report([neighbor]);
+    if (absenceFirst) absent();
+    else ack.release();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(finished).not.toHaveBeenCalled();
+    expect(visible().receiving).toHaveLength(absenceFirst ? 1 : 2);
+
+    if (absenceFirst) ack.release();
+    else absent();
+    await vi.advanceTimersByTimeAsync(150);
+    await action;
+    expect(finished).toHaveBeenCalledExactlyOnceWith("absent");
+    expect(visible().receiving.map(({ label }) => label)).toEqual(["neighbor.dat"]);
+    expect(visible().files.map(({ label }) => label)).toEqual(["completed.dat"]);
+    await expect(session.cancelTaildropReceiving(target)).resolves.toBe("stale");
+    expect(stream).toHaveBeenCalledTimes(1);
+  } finally {
+    session.disconnect();
+    ack.release();
+    vi.useRealTimers();
+  }
+});
+
+it("rejects progress resets, duplicate labels, unclean endpoints, and stale route targets", async () => {
+  vi.useFakeTimers();
+  const { session, cancelReceiving, report, visible } = observeTaildropReceiving(async () => create(EmptySchema));
+  try {
+    session.connect();
+    session.setDetailChannel("taildrop");
+    await vi.advanceTimersByTimeAsync(500);
+    const beforeReset = visible().receiving[0].id;
+    report([receivingFile("active.dat", 10n)]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(visible().receiving[0].id).toBe(beforeReset);
+    await expect(session.cancelTaildropReceiving(beforeReset)).resolves.toBe("stale");
+    await vi.advanceTimersByTimeAsync(150);
+
+    const beforeAmbiguous = visible().receiving[0].id;
+    expect(beforeAmbiguous).toBeGreaterThan(beforeReset);
+    report([receivingFile("active.dat", 11n), receivingFile("active.dat", 11n, "other-node")]);
+    await vi.advanceTimersByTimeAsync(150);
+    await expect(session.cancelTaildropReceiving(beforeAmbiguous)).resolves.toBe("stale");
+    expect(visible().receiving).toEqual([]);
+
+    report([receivingFile("active.dat", 12n)], " receiver");
+    await vi.advanceTimersByTimeAsync(150);
+    expect(visible().receivingOmitted).toBe(1);
+    expect(visible().files.map(({ label }) => label)).toEqual(["completed.dat"]);
+    await expect(session.cancelTaildropReceiving(beforeAmbiguous)).resolves.toBe("unavailable");
+
+    report([receivingFile("active.dat", 12n)]);
+    await vi.advanceTimersByTimeAsync(150);
+    const beforeRoute = visible().receiving[0].id;
+    session.setDetailChannel("connections");
+    await expect(session.cancelTaildropReceiving(beforeRoute)).resolves.toBe("unavailable");
+    session.setDetailChannel("taildrop");
+    await vi.advanceTimersByTimeAsync(150);
+    expect(visible().receiving[0].id).toBeGreaterThan(beforeRoute);
+    await expect(session.cancelTaildropReceiving(beforeRoute)).resolves.toBe("stale");
+    expect(cancelReceiving).not.toHaveBeenCalled();
+  } finally {
+    session.disconnect();
+    vi.useRealTimers();
+  }
+});
+
+it("keeps a raw present target unconfirmed through projection ambiguity and a confirmation deadline", async () => {
+  vi.useFakeTimers();
+  const { session, cancelReceiving, report, visible } = observeTaildropReceiving(async () => create(EmptySchema));
+  try {
+    session.connect();
+    session.setDetailChannel("taildrop");
+    await vi.advanceTimersByTimeAsync(500);
+    const target = visible().receiving[0].id;
+    const timedOut = session.cancelTaildropReceiving(target);
+    await vi.advanceTimersByTimeAsync(8000);
+    await expect(timedOut).resolves.toBe("unconfirmed");
+    expect(visible().receiving[0].id).toBe(target);
+
+    const ambiguous = session.cancelTaildropReceiving(target);
+    report([receivingFile("active.dat", 22n), receivingFile("active.dat", 22n, "other-node")]);
+    await vi.advanceTimersByTimeAsync(150);
+    await expect(ambiguous).resolves.toBe("unconfirmed");
+    expect(visible().receiving).toEqual([]);
+    expect(cancelReceiving.mock.calls[1][1]?.signal?.aborted).toBe(true);
+  } finally {
+    session.disconnect();
+    vi.useRealTimers();
+  }
+});
+
+it("keeps a completed-file deletion exclusive and cancels the active unary when the inbox route exits", async () => {
+  vi.useFakeTimers();
+  const { session, cancelReceiving, remove, report, visible } = observeTaildropReceiving(async (_, options) => {
+    await delay(60_000, options!.signal!);
+    return create(EmptySchema);
+  });
+  try {
+    session.connect();
+    session.setDetailChannel("taildrop");
+    await vi.advanceTimersByTimeAsync(500);
+    const completed = session.deleteTaildrop(visible().files[0].id);
+    await expect(session.cancelTaildropReceiving(visible().receiving[0].id)).resolves.toBe("unavailable");
+    expect(cancelReceiving).not.toHaveBeenCalled();
+    session.setDetailChannel("connections");
+    await completed;
+    expect(remove.mock.calls[0][1]?.signal?.aborted).toBe(true);
+
+    session.setDetailChannel("taildrop");
+    await vi.advanceTimersByTimeAsync(150);
+    const pending = session.cancelTaildropReceiving(visible().receiving[0].id);
+    session.setDetailChannel("connections");
+    report([]);
+    session.setDetailChannel("taildrop");
+    await vi.advanceTimersByTimeAsync(150);
+    await expect(pending).resolves.toBe("unconfirmed");
+    expect(cancelReceiving).toHaveBeenCalledTimes(1);
+    expect(cancelReceiving.mock.calls[0][1]?.signal?.aborted).toBe(true);
+  } finally {
+    session.disconnect();
+    vi.useRealTimers();
+  }
+});
+
+it("honors a UI visit that has expired even when the session detail scope remains open", async () => {
+  vi.useFakeTimers();
+  const visit = new AbortController();
+  const { session, stream, cancelReceiving, report, visible } = observeTaildropReceiving(async (_, options) => {
+    await delay(60_000, options!.signal!);
+    return create(EmptySchema);
+  });
+  try {
+    session.connect();
+    session.setDetailChannel("taildrop");
+    await vi.advanceTimersByTimeAsync(500);
+    const target = visible().receiving[0].id;
+    await expect(session.cancelTaildropReceiving(target, AbortSignal.abort())).resolves.toBe("stale");
+    expect(cancelReceiving).not.toHaveBeenCalled();
+
+    const pending = session.cancelTaildropReceiving(target, visit.signal);
+    visit.abort();
+    expect(cancelReceiving.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(stream.mock.calls[0][1]?.signal?.aborted).toBe(false);
+    report([]);
+    await vi.advanceTimersByTimeAsync(150);
+    await expect(pending).resolves.toBe("unconfirmed");
+    expect(cancelReceiving).toHaveBeenCalledOnce();
+  } finally {
+    session.disconnect();
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  [Code.Unimplemented, "unavailable"],
+  [Code.PermissionDenied, "unavailable"],
+  [Code.DeadlineExceeded, "unconfirmed"],
+  [Code.Internal, "failed"],
+] as const)("returns a fixed outcome for receiving cancellation error %s", async (code, outcome) => {
+  vi.useFakeTimers();
+  const { session, cancelReceiving, visible } = observeTaildropReceiving(async () => {
+    throw new ConnectError("nonpublic sender and file details", code);
+  });
+  try {
+    session.connect();
+    session.setDetailChannel("taildrop");
+    await vi.advanceTimersByTimeAsync(500);
+    const target = visible().receiving[0].id;
+    await expect(session.cancelTaildropReceiving(target)).resolves.toBe(outcome);
+    expect(visible().receiving[0].id).toBe(target);
+    expect(cancelReceiving).toHaveBeenCalledOnce();
+    expect(JSON.stringify(session.getSnapshot().streamErrors)).not.toContain("nonpublic sender");
   } finally {
     session.disconnect();
     vi.useRealTimers();

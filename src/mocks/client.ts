@@ -429,6 +429,9 @@ export function createMockClient(control = new MockControl()): SingBoxClient {
     async deleteTaildropFile() {
       throw new ConnectError("Taildrop deletion requires a native instance", Code.Unimplemented);
     },
+    async cancelTaildropReceiving() {
+      throw new ConnectError("Canceling a Taildrop receive requires a native instance", Code.Unimplemented);
+    },
     async *subscribeNotifications(_, opts) {
       const signal = opts?.signal ?? new AbortController().signal;
       await delay(300, signal);

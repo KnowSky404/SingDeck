@@ -43,9 +43,11 @@ import {
 import type { Profile } from "@/features/instances/profiles";
 import {
   projectTaildropFiles,
+  projectTaildropReceiving,
   readTaildropDownload,
   taildropLabel,
   TAILDROP_DOWNLOAD_LIMIT,
+  type TaildropReceivingReference,
   type TaildropReference,
 } from "./taildrop";
 import { projectUSBIPServers } from "./usbip-status";
@@ -238,8 +240,15 @@ export class InstanceSession {
   private tailscaleReadReferences = new Map<string, { id: number; unread: number }>();
   private taildropInboxRead?: { tag: string; scope: AbortController };
   private taildropTag = "";
+  private taildropInboxScope?: AbortSignal;
   private taildropSequence = 0;
   private taildropReferences = new Map<string, TaildropReference>();
+  private taildropReceivingReferences = new Map<string, TaildropReceivingReference>();
+  private taildropReceivingCancellation?: {
+    file: TaildropReceivingReference;
+    scope: AbortController;
+    observedAbsent: boolean;
+  };
   private taildropTransfer?: { file: TaildropReference; scope: AbortController } & (
     | { kind: "download"; blob?: Blob }
     | { kind: "delete"; observedAbsent: boolean }
@@ -1287,8 +1296,9 @@ export class InstanceSession {
           if (!this.canReadEndpointStatus()) return;
           for await (const inbox of this.client.subscribeTaildropInbox({}, options)) {
             if (parentSignal.aborted || !this.canReadEndpointStatus()) return;
+            scope.signal.throwIfAborted();
             received();
-            this.applyTaildropInbox(inbox);
+            this.applyTaildropInbox(inbox, scope.signal);
           }
         } else if (isVpnProtocol(channel)) {
           const updates = channel === "openconnect"
@@ -1546,25 +1556,42 @@ export class InstanceSession {
   private resetTaildrop() {
     this.taildropTransfer?.scope.abort();
     this.taildropTransfer = undefined;
+    this.taildropReceivingCancellation?.scope.abort();
+    this.taildropReceivingCancellation = undefined;
     this.taildropTag = "";
+    this.taildropInboxScope = undefined;
     this.taildropReferences.clear();
+    this.taildropReceivingReferences.clear();
     this.pending.taildropInbox = undefined;
     this.pending.taildropAction = undefined;
   }
 
-  private applyTaildropInbox({ endpointTag, files }: TaildropInbox) {
-    if (endpointTag !== this.taildropTag) this.resetTaildrop();
+  private applyTaildropInbox({ endpointTag, files, receiving }: TaildropInbox, stream: AbortSignal) {
+    if (endpointTag !== this.taildropTag || this.taildropInboxScope !== stream) this.resetTaildrop();
     const endpoint = taildropLabel(endpointTag, (value) => this.redactText(value));
     if (!endpoint || endpointTag.length > 160 || /[\p{Cc}\p{Cf}]/u.test(endpointTag)) {
       this.resetTaildrop();
-      this.update({ taildropInbox: { endpoint: "", files: [], omitted: 0 } });
+      this.update({ taildropInbox: { endpoint: "", files: [], omitted: 0, receiving: [], receivingOmitted: 0 } });
       return;
     }
     this.taildropTag = endpointTag;
+    this.taildropInboxScope = stream;
     const { references, rows, omitted } = projectTaildropFiles(
       files, this.taildropReferences, () => ++this.taildropSequence, (value) => this.redactText(value),
     );
     this.taildropReferences = references;
+    const active = endpointTag === endpoint && endpoint !== "[redacted]"
+      ? projectTaildropReceiving(
+        receiving, this.taildropReceivingReferences, () => ++this.taildropSequence, (value) => this.redactText(value),
+      )
+      : { references: new Map<string, TaildropReceivingReference>(), rows: [], omitted: receiving.length };
+    this.taildropReceivingReferences = active.references;
+    const cancellation = this.taildropReceivingCancellation;
+    if (cancellation) {
+      const { name, senderID, id } = cancellation.file;
+      cancellation.observedAbsent = !receiving.some((row) => row.senderID === senderID && row.name === name);
+      if (!cancellation.observedAbsent && !active.rows.some((row) => row.id === id)) cancellation.scope.abort();
+    }
     const transfer = this.taildropTransfer;
     if (transfer?.kind === "delete") {
       transfer.observedAbsent = !files.some(({ name }) => name === transfer.file.name);
@@ -1573,26 +1600,36 @@ export class InstanceSession {
       this.taildropTransfer = undefined;
       this.update({ taildropAction: "canceled" });
     }
-    this.update({ taildropInbox: { endpoint, files: rows, omitted } });
+    this.update({
+      taildropInbox: { endpoint, files: rows, omitted, receiving: active.rows, receivingOmitted: active.omitted },
+    });
   }
 
-  private taildropTarget(id: number) {
+  private taildropRequestScope() {
     const detail = this.detailScope?.signal;
     const service = this.serviceReadsScope?.signal;
     const parent = this.signal;
     const status = this.nativeStatusAttempt;
+    const stream = this.taildropInboxScope;
     if (
       this.detailChannel !== "taildrop" || !detail || detail.aborted || !service || service.aborted ||
-      !parent || parent.aborted || !status || !this.canReadEndpointStatus() ||
+      !parent || parent.aborted || !status || status.aborted || !stream || stream.aborted || !this.canReadEndpointStatus() ||
       !this.taildropTag || !this.pending.taildropInbox || this.pending.streamErrors.taildrop
     ) return;
+    return { tag: this.taildropTag, signal: AbortSignal.any([detail, service, parent, status, stream]) };
+  }
+
+  private taildropTarget(id: number) {
+    const scope = this.taildropRequestScope();
+    if (!scope) return;
     const file = [...this.taildropReferences.values()].find((row) => row.id === id);
-    if (file) return { file, tag: this.taildropTag, signal: AbortSignal.any([detail, service, parent, status]) };
+    if (file) return { file, ...scope };
   }
 
   downloadTaildrop = async (id: number) => {
     const target = this.taildropTarget(id);
-    if (!target || this.taildropTransfer || target.file.size > BigInt(TAILDROP_DOWNLOAD_LIMIT)) return;
+    if (!target || this.taildropTransfer || this.taildropReceivingCancellation ||
+        target.file.size > BigInt(TAILDROP_DOWNLOAD_LIMIT)) return;
     const { tag, file } = target;
     const scope = new AbortController();
     const transfer = { kind: "download" as const, file, scope, blob: undefined as Blob | undefined };
@@ -1637,7 +1674,7 @@ export class InstanceSession {
 
   deleteTaildrop = async (id: number) => {
     const target = this.taildropTarget(id);
-    if (!target || this.taildropTransfer) return;
+    if (!target || this.taildropTransfer || this.taildropReceivingCancellation) return;
     const { tag, file } = target;
     const scope = new AbortController();
     const transfer = { kind: "delete" as const, file, scope, observedAbsent: false };
@@ -1655,6 +1692,44 @@ export class InstanceSession {
       this.update({ taildropAction: "delete-unconfirmed" }, true);
     } finally {
       if (this.taildropTransfer === transfer) this.taildropTransfer = undefined;
+      scope.abort();
+    }
+  };
+
+  cancelTaildropReceiving = async (id: number, visit?: AbortSignal):
+    Promise<"absent" | "unconfirmed" | "unavailable" | "failed" | "stale"> => {
+    if (visit?.aborted) return "stale";
+    const target = this.taildropRequestScope();
+    if (!target || this.taildropTransfer || this.taildropReceivingCancellation ||
+        this.snapshot.detailChannel !== "taildrop" || !this.snapshot.serviceActionsReady ||
+        this.pending.taildropInbox?.endpoint !== target.tag) return "unavailable";
+    const file = [...this.taildropReceivingReferences.values()].find((row) => row.id === id);
+    if (!file || !this.snapshot.taildropInbox?.receiving.some((row) => row.id === id)) return "stale";
+
+    const scope = new AbortController();
+    const signal = AbortSignal.any(visit ? [target.signal, scope.signal, visit] : [target.signal, scope.signal]);
+    const cancellation = { file, scope, observedAbsent: false };
+    this.taildropReceivingCancellation = cancellation;
+    const deadline = setTimeout(() => scope.abort(), 8000);
+    const confirmed = () => cancellation.observedAbsent && this.snapshot.taildropInbox !== undefined &&
+      !this.snapshot.taildropInbox.receiving.some((row) => row.id === id);
+    try {
+      signal.throwIfAborted();
+      await this.runUnary((options) => this.client.cancelTaildropReceiving({
+        endpointTag: target.tag, senderID: file.senderID, name: file.name,
+      }, { ...options, timeoutMs: 5000 }), signal);
+      await this.waitForConfirmation(signal, confirmed);
+      return !signal.aborted && confirmed() ? "absent" : "unconfirmed";
+    } catch (error) {
+      const { code } = ConnectError.from(error);
+      if (signal.aborted || code === Code.DeadlineExceeded || code === Code.Canceled || code === Code.Unavailable)
+        return "unconfirmed";
+      if (code === Code.NotFound || code === Code.Unimplemented || code === Code.FailedPrecondition ||
+          code === Code.PermissionDenied || code === Code.Unauthenticated) return "unavailable";
+      return "failed";
+    } finally {
+      clearTimeout(deadline);
+      if (this.taildropReceivingCancellation === cancellation) this.taildropReceivingCancellation = undefined;
       scope.abort();
     }
   };
