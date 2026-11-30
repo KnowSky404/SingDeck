@@ -588,6 +588,48 @@ test("redacts display aliases of the effective Bearer without losing a safe mark
   }
 });
 
+test("redacts a retained identity at the final decoded layer without losing a safe mark-read target", async ({ page, baseURL, isMobile }) => {
+  if (!baseURL) throw new Error("The Playwright app URL is required.");
+  if (isMobile) await page.setViewportSize({ width: 320, height: 740 });
+  const token = randomBytes(24).toString("hex");
+  const stableID = "syntheticretainednodeidentity";
+  const twiceEncoded = (value: string) => encodeURIComponent(encodeURIComponent(value));
+  const aliasTag = twiceEncoded(`branch-${stableID.slice(0, 14)}\u001B[31m${stableID.slice(14)}\u001B[0m depot`);
+  const safeTag = twiceEncoded("branch-public\u001B[31mregistry\u001B[0m depot");
+  const initial = { endpointTag: "identity-observer", backendState: "Running", self: { stableID } };
+  const safe = { endpointTag: safeTag, backendState: "Running", canShareFiles: true, unreadFileCount: 2 };
+  const alias = { ...safe, endpointTag: aliasTag };
+  const fixture = createTopologyFixture(new URL(baseURL).origin, token, { endpoints: [initial] }, true);
+  try {
+    await openSettings(page, fixture);
+    await page.getByRole("link", { name: "Tailscale endpoint status", exact: true }).press("Enter");
+    const initialHeading = page.getByRole("heading", { name: initial.endpointTag, exact: true });
+    await expect(initialHeading).toBeVisible();
+
+    fixture.publish({ endpoints: [alias, safe] });
+    await expect(initialHeading).toHaveCount(0);
+    await expect(page.getByText("Running", { exact: true })).toHaveCount(2);
+    const redacted = page.getByRole("heading", { name: "[redacted]", exact: true });
+    await expect(redacted).toBeVisible();
+    await expect(redacted.locator("..").getByRole("button", { name: "Mark inbox read", exact: true })).toHaveCount(0);
+    await expectPrivateFieldsHidden(page, [stableID, aliasTag]);
+
+    await expect(page.getByRole("heading", { name: safeTag, exact: true })).toHaveText(safeTag);
+    await expect(page.getByRole("button", { name: "Mark inbox read", exact: true })).toHaveCount(1);
+    expect(fixture.marks).toHaveLength(0);
+    await dispatchMarkFromEnglish(page, safeTag);
+    await expect.poll(() => fixture.marks.map(({ endpointTag }) => endpointTag)).toEqual([safeTag]);
+    fixture.marks[0].acknowledge();
+    fixture.publish({ endpoints: [alias, { ...safe, unreadFileCount: 0 }] });
+    await expect(page.getByText("Taildrop inbox marked as read.", { exact: true })).toBeVisible();
+    expect(fixture.marks).toHaveLength(1);
+    expect(fixture.subscriptions()).toBe(1);
+    expect(fixture.unexpectedMethods).toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("keeps the safe mark-read target alongside an official Tailscale login prompt", async ({ page, baseURL, isMobile }) => {
   if (!baseURL) throw new Error("The Playwright app URL is required.");
   if (isMobile) await page.setViewportSize({ width: 320, height: 740 });
