@@ -3,6 +3,7 @@ import {
   ServiceStatus_Type,
   USBDeviceState,
   type Version,
+  type TaildropInbox,
   type DeprecatedWarning,
   type Group,
   type GroupItem,
@@ -40,6 +41,13 @@ import {
   type Snapshot,
 } from "./state";
 import type { Profile } from "@/features/instances/profiles";
+import {
+  projectTaildropFiles,
+  readTaildropDownload,
+  taildropLabel,
+  TAILDROP_DOWNLOAD_LIMIT,
+  type TaildropReference,
+} from "./taildrop";
 import { tailscaleEndpoints } from "./tailscale";
 import { isVpnProtocol, projectVpnStatus } from "./vpn-status";
 import {
@@ -129,16 +137,17 @@ const streamCapabilities: Partial<Record<Channel, CapabilityName>> = {
   notifications: "notifications",
   usbip: "usbip",
   tailscale: "tailscale",
+  taildrop: "taildrop",
   openconnect: "openconnect",
   openvpn: "openvpn",
 };
 
-const unloadedNativeStatus = { usbip: false, tailscale: false, openconnect: false, openvpn: false };
-const clearedNativeStatusErrors = { usbip: undefined, tailscale: undefined, openconnect: undefined, openvpn: undefined };
+const unloadedNativeStatus = { usbip: false, tailscale: false, taildrop: false, openconnect: false, openvpn: false };
+const clearedNativeStatusErrors = { usbip: undefined, tailscale: undefined, taildrop: undefined, openconnect: undefined, openvpn: undefined };
 const clearedEndpointStatus = { tailscaleEndpoints: undefined, vpnStatus: undefined };
 
 function requiresEndpointReadiness(channel: Channel) {
-  return channel === "tailscale" || isVpnProtocol(channel);
+  return channel === "tailscale" || channel === "taildrop" || isVpnProtocol(channel);
 }
 
 function usesServiceDetailScope(channel: DetailChannel) {
@@ -218,6 +227,14 @@ export class InstanceSession {
   private diagnosticScope?: AbortController;
   private connectionBatch?: ConnectionBatchGeneration & { scope: AbortController };
 
+  private taildropTag = "";
+  private taildropSequence = 0;
+  private taildropReferences = new Map<string, TaildropReference>();
+  private taildropTransfer?: { file: TaildropReference; scope: AbortController } & (
+    | { kind: "download"; blob?: Blob }
+    | { kind: "delete"; observedAbsent: boolean }
+  );
+
   private readonly secret: string;
 
   constructor(
@@ -273,6 +290,7 @@ export class InstanceSession {
     }
     if (requiresEndpointReadiness(this.detailChannel) && !this.canReadEndpointStatus()) {
       this.detailScope?.abort();
+      if (this.detailChannel === "taildrop") this.resetTaildrop();
       this.pending.tailscaleEndpoints = undefined;
       this.pending.vpnStatus = undefined;
       if (this.pending.loaded[this.detailChannel]) {
@@ -350,6 +368,7 @@ export class InstanceSession {
   disconnect = () => {
     this.controller?.abort();
     this.versionReads.clear();
+    this.resetTaildrop();
     this.notificationHistory = [];
     this.topologyGeneration++;
     this.streamsStarted = false;
@@ -456,6 +475,7 @@ export class InstanceSession {
       this.retainClosedOnResume = (this.retainClosedOnResume || this.pending.loaded.connections === true) &&
         this.lastBootMarker !== undefined && this.canRunServiceAction();
     }
+    if (this.detailChannel === "taildrop") this.resetTaildrop();
     this.detailChannel = channel;
     this.detailScope?.abort();
     this.update({
@@ -486,6 +506,10 @@ export class InstanceSession {
     this.detailScope?.abort();
     const scope = new AbortController();
     this.detailScope = scope;
+    if (channel === "taildrop") {
+      this.resetTaildrop();
+      this.update({ loaded: { ...this.pending.loaded, taildrop: false } });
+    }
     if (channel === "connections") {
       if (this.canObserveConnectionTraffic()) this.needsConnectionBaseline = false;
       if (this.pending.loaded.connections)
@@ -901,6 +925,7 @@ export class InstanceSession {
         clashMode: { status: "unknown" },
         usbip: { status: "unknown" },
         tailscale: { status: "unknown" },
+        taildrop: { status: "unknown" },
         openconnect: { status: "unknown" },
         openvpn: { status: "unknown" },
       },
@@ -1160,6 +1185,13 @@ export class InstanceSession {
             received();
             this.update({ tailscaleEndpoints: tailscaleEndpoints(endpoints, (value) => this.redactText(value)) });
           }
+        } else if (channel === "taildrop") {
+          if (!this.canReadEndpointStatus()) return;
+          for await (const inbox of this.client.subscribeTaildropInbox({}, options)) {
+            if (parentSignal.aborted || !this.canReadEndpointStatus()) return;
+            received();
+            this.applyTaildropInbox(inbox);
+          }
         } else if (isVpnProtocol(channel)) {
           if (!this.canReadEndpointStatus()) return;
           const updates = channel === "openconnect"
@@ -1267,6 +1299,7 @@ export class InstanceSession {
           this.retainClosedOnResume = false;
           this.needsConnectionBaseline = true;
         }
+        if (channel === "taildrop") this.resetTaildrop();
         if (channel === "service") this.topologyGeneration++;
         if (channel === "service" && this.provisionalWarnings) {
           // Only the lifecycle subscription can establish continuity across status reconnects.
@@ -1338,6 +1371,121 @@ export class InstanceSession {
       throw error;
     }
   }
+  private resetTaildrop() {
+    this.taildropTransfer?.scope.abort();
+    this.taildropTransfer = undefined;
+    this.taildropTag = "";
+    this.taildropReferences.clear();
+    this.pending.taildropInbox = undefined;
+    this.pending.taildropAction = undefined;
+  }
+
+  private applyTaildropInbox({ endpointTag, files }: TaildropInbox) {
+    if (endpointTag !== this.taildropTag) this.resetTaildrop();
+    const endpoint = taildropLabel(endpointTag, (value) => this.redactText(value));
+    if (!endpoint || endpointTag.length > 160 || /[\p{Cc}\p{Cf}]/u.test(endpointTag)) {
+      this.resetTaildrop();
+      this.update({ taildropInbox: { endpoint: "", files: [], omitted: 0 } });
+      return;
+    }
+    this.taildropTag = endpointTag;
+    const { references, rows, omitted } = projectTaildropFiles(
+      files, this.taildropReferences, () => ++this.taildropSequence, (value) => this.redactText(value),
+    );
+    this.taildropReferences = references;
+    const transfer = this.taildropTransfer;
+    if (transfer?.kind === "delete") {
+      transfer.observedAbsent = !files.some(({ name }) => name === transfer.file.name);
+    } else if (transfer && references.get(transfer.file.name) !== transfer.file) {
+      transfer.scope.abort();
+      this.taildropTransfer = undefined;
+      this.update({ taildropAction: "canceled" });
+    }
+    this.update({ taildropInbox: { endpoint, files: rows, omitted } });
+  }
+
+  private taildropTarget(id: number) {
+    const detail = this.detailScope?.signal;
+    const service = this.serviceReadsScope?.signal;
+    const parent = this.signal;
+    if (
+      this.detailChannel !== "taildrop" || !detail || detail.aborted || !service || service.aborted ||
+      !parent || parent.aborted || !this.canReadEndpointStatus() ||
+      !this.taildropTag || !this.pending.taildropInbox || this.pending.streamErrors.taildrop
+    ) return;
+    const file = [...this.taildropReferences.values()].find((row) => row.id === id);
+    if (file) return { file, tag: this.taildropTag, signal: AbortSignal.any([detail, service, parent]) };
+  }
+
+  downloadTaildrop = async (id: number) => {
+    const target = this.taildropTarget(id);
+    if (!target || this.taildropTransfer || target.file.size > BigInt(TAILDROP_DOWNLOAD_LIMIT)) return;
+    const { tag, file } = target;
+    const scope = new AbortController();
+    const transfer = { kind: "download" as const, file, scope, blob: undefined as Blob | undefined };
+    this.taildropTransfer = transfer;
+    this.update({ taildropAction: "downloading" }, true);
+    const signal = AbortSignal.any([target.signal, scope.signal, AbortSignal.timeout(20_000)]);
+    try {
+      signal.throwIfAborted();
+      const blob = await readTaildropDownload(
+        this.client.downloadTaildropFile({ endpointTag: tag, name: file.name }, { signal }),
+        file.size, signal,
+      );
+      if (transfer !== this.taildropTransfer || !this.taildropTarget(id)) return;
+      transfer.blob = blob;
+      this.update({ taildropAction: "ready" }, true);
+    } catch (error) {
+      if (this.taildropTransfer !== transfer) return;
+      this.taildropTransfer = undefined;
+      if (ConnectError.from(error).code === Code.Unauthenticated && !signal.aborted)
+        this.confirmCredentialRejection();
+      this.update({ taildropAction: "download-failed" }, true);
+    } finally {
+      // Also abort the fetch if a malformed body was discarded before its natural end.
+      scope.abort();
+    }
+  };
+
+  cancelTaildropDownload = () => {
+    if (this.taildropTransfer?.kind !== "download") return;
+    this.taildropTransfer.scope.abort();
+    this.taildropTransfer = undefined;
+    this.update({ taildropAction: "canceled" }, true);
+  };
+
+  takeTaildropDownload = () => {
+    const transfer = this.taildropTransfer;
+    if (transfer?.kind !== "download" || !transfer.blob || !this.taildropTarget(transfer.file.id)) return;
+    this.taildropTransfer = undefined;
+    this.update({ taildropAction: undefined }, true);
+    return { blob: transfer.blob, filename: `${transfer.file.name}.download` };
+  };
+
+  deleteTaildrop = async (id: number) => {
+    const target = this.taildropTarget(id);
+    if (!target || this.taildropTransfer) return;
+    const { tag, file } = target;
+    const scope = new AbortController();
+    const transfer = { kind: "delete" as const, file, scope, observedAbsent: false };
+    this.taildropTransfer = transfer;
+    this.update({ taildropAction: "deleting" }, true);
+    const signal = AbortSignal.any([target.signal, scope.signal]);
+    try {
+      signal.throwIfAborted();
+      await this.runUnary((options) => this.client.deleteTaildropFile({ endpointTag: tag, name: file.name }, options), signal);
+      await this.waitForConfirmation(signal, () => transfer.observedAbsent);
+      if (this.taildropTransfer !== transfer || signal.aborted) return;
+      this.update({ taildropAction: transfer.observedAbsent ? "deleted" : "delete-unconfirmed" }, true);
+    } catch {
+      if (this.taildropTransfer !== transfer || signal.aborted) return;
+      this.update({ taildropAction: "delete-unconfirmed" }, true);
+    } finally {
+      if (this.taildropTransfer === transfer) this.taildropTransfer = undefined;
+      scope.abort();
+    }
+  };
+
   selectOutbound = async (groupTag: string, outboundTag: string) => {
     const signal = this.signal;
     if (!signal || signal.aborted)

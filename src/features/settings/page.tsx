@@ -77,15 +77,17 @@ function ClashMode() {
   );
 }
 
-export default function Settings({ restoreStatusFocus }: { restoreStatusFocus?: "vpn" | "tailscale" }) {
+export default function Settings({ restoreStatusFocus }: { restoreStatusFocus?: "vpn" | "tailscale" | "taildrop" }) {
   const { profile, snapshot, t } = useWorkspace();
   const vpnLink = useRef<HTMLAnchorElement>(null);
   const tailscaleLink = useRef<HTMLAnchorElement>(null);
+  const taildropLink = useRef<HTMLAnchorElement>(null);
   const nativeServicesTitle = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     if (!restoreStatusFocus) return;
     const frame = requestAnimationFrame(() => {
-      const target = restoreStatusFocus === "vpn" ? vpnLink.current : tailscaleLink.current ?? nativeServicesTitle.current;
+      const statusLinks = { vpn: vpnLink, tailscale: tailscaleLink, taildrop: taildropLink };
+      const target = statusLinks[restoreStatusFocus].current ?? nativeServicesTitle.current;
       if (location.hash !== "#/settings" || !target?.isConnected || document.activeElement !== document.body) return;
       target.focus({ preventScroll: true });
       target.scrollIntoView({ block: "center" });
@@ -180,6 +182,9 @@ export default function Settings({ restoreStatusFocus }: { restoreStatusFocus?: 
                   <a ref={tailscaleLink} href="#/settings/tailscale">{t("Tailscale endpoint status")}</a>
                 </Button>
               )}
+              <Button variant="outline" asChild>
+                <a ref={taildropLink} href="#/settings/taildrop">{t("Taildrop inbox")}</a>
+              </Button>
             </div>
           </Panel>
         )}

@@ -23,6 +23,7 @@ const streamLabels: Record<Channel, string> = {
   clashMode: "Clash Mode",
   usbip: "USB/IP server status",
   tailscale: "Tailscale endpoint status",
+  taildrop: "Taildrop inbox",
   openconnect: "OpenConnect",
   openvpn: "OpenVPN",
   notifications: "Notifications",
