@@ -75,6 +75,7 @@ Capability state controls native service navigation. Service acceptance needs de
 - Verify Chromium, Firefox, WebKit and mobile across built-in hosting, independent static paths, Nginx/Caddy HTTPS, loopback and SSH tunnels. Include CORS, local network permission, certificate trust, browser storage and locks, clipboard, response buffering, idle open streams and reconnect. Test real deployment environments separately from local fixtures.
 - Evaluate installability, custom workspace preferences, and retention controls after the base is stable. Any service worker must exclude credentials, private API responses, connection records, logs and authentication challenges from caches. Browser monitoring runs while the workspace can execute.
 - Audit XSS, remote text and URL handling, credentials, CSP and cross-origin policy, files, challenge forms, IndexedDB, service worker caches, dependencies, CI permissions and licenses. Preserve license notices and the independent UI. Capture actual findings and remaining exposure in the verification record.
+- Verify the final text used by Connections and Logs before displaying, searching or copying it. Check that masked outbound aliases remain distinct across resets and that exact filters and close actions maintain their native identity. Verify that ordinary ANSI formatting and exact source lookup survive the log text checks.
 
 ## Delivery gates
 
