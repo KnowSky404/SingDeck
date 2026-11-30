@@ -163,6 +163,76 @@ it("filters complete observed IPv6 aliases attached to both edges of labels", ()
   expect(register.mock.calls).toEqual([[similar, 2], [similar, 2]]);
 });
 
+it("filters observed dotted and padded IPv4 aliases and ignores invisible separators during privacy checks", () => {
+  const privacy = new TailscaleTopologyPrivacy();
+  const aliases = [
+    "edge100.64.0.27device", "edge100-064-000-027device", "edge100.064.000.027device", "edge100-64-0-27device",
+    "edgefd\uFE0F7a-115c-a1e0--22device", "edgefd\u034F7a-115c-a1e0-0022device",
+  ];
+  const ordinary = ["edge100-064-001-027device", "room 100 64 0 27", "edgefd7a-115c-a1e1--22device"];
+  const endpoints = [...aliases, ...ordinary].map((endpointTag) => create(TailscaleEndpointStatusSchema, {
+    endpointTag, backendState: "Running", canShareFiles: true, unreadFileCount: 1,
+  }));
+  const register = vi.fn(() => 18);
+  const hardware = create(TailscaleEndpointStatusSchema, {
+    backendState: "Running", self: { tailscaleIPs: ["100.64.0.27", "fd7a:115c:a1e0::22"] },
+    userGroups: [{ peers: [{ hostName: aliases[1] }, { hostName: ordinary[0] }] }],
+  });
+  const expected = [
+    ...aliases.map(() => ({ tag: "[redacted]", state: "Running" })),
+    ...ordinary.map((tag) => ({ tag, state: "Running", unreadFileCount: 1, taildropReadTarget: 18 })),
+  ];
+  const [observed, ...targets] = tailscaleEndpoints([hardware, ...endpoints], redact, register, privacy);
+  expect(observed.topology?.groups[0].peers.map(({ name }) => name)).toEqual([undefined, ordinary[0]]);
+  expect(targets).toEqual(expected);
+  expect(tailscaleEndpoints(endpoints, redact, register, privacy)).toEqual(expected);
+  expect(register.mock.calls).toEqual([...ordinary, ...ordinary].map((tag) => [tag, 1]));
+});
+
+it("only registers exact raw tags with distinct visible names", () => {
+  const register = vi.fn(() => 72);
+  const endpoint = (endpointTag: string) => create(TailscaleEndpointStatusSchema, {
+    endpointTag, backendState: "Running", canShareFiles: true, unreadFileCount: 1,
+  });
+  const tag = "reading-room";
+  const visible = { tag, state: "Running" };
+  expect(tailscaleEndpoints([endpoint(tag)], redact, register)).toEqual([
+    { ...visible, unreadFileCount: 1, taildropReadTarget: 72 },
+  ]);
+  register.mockClear();
+
+  expect(tailscaleEndpoints([endpoint(tag), endpoint("reading-\uFE0Froom")], redact, register))
+    .toEqual([visible, visible]);
+  expect(tailscaleEndpoints([endpoint("reading-\u034Froom")], redact, register)).toEqual([visible]);
+  expect(register).not.toHaveBeenCalled();
+});
+
+it("skips all label privacy scans for oversized raw tags in an otherwise valid status report", () => {
+  const privacy = new TailscaleTopologyPrivacy();
+  const allows = vi.spyOn(privacy, "allows");
+  const register = vi.fn(() => 42);
+  const seed = create(TailscaleEndpointStatusSchema, {
+    backendState: "Running", self: { tailscaleIPs: ["2001:db8::22"] },
+  });
+  const longTag = "abcd_".repeat(1626) + "abc";
+  const endpoints = Array.from({ length: 63 }, () => create(TailscaleEndpointStatusSchema, {
+    endpointTag: longTag, backendState: "Running", canShareFiles: true, unreadFileCount: 1,
+  }));
+  const [first, ...withheld] = tailscaleEndpoints([seed, ...endpoints], redact, register, privacy);
+  expect(first.state).toBe("Running");
+  expect(withheld).toEqual(Array.from({ length: 63 }, () => ({ tag: "[redacted]", state: "Running" })));
+  expect(allows).not.toHaveBeenCalled();
+  expect(register).not.toHaveBeenCalled();
+
+  const ordinary = create(TailscaleEndpointStatusSchema, {
+    endpointTag: "border-qa", backendState: "Running", canShareFiles: true, unreadFileCount: 1,
+  });
+  expect(tailscaleEndpoints([ordinary], redact, register, privacy)).toEqual([
+    { tag: "border-qa", state: "Running", unreadFileCount: 1, taildropReadTarget: 42 },
+  ]);
+  expect(register).toHaveBeenCalledExactlyOnceWith("border-qa", 1);
+});
+
 it("preserves an ordinary exact mark target alongside official login and filters the private URL parts", () => {
   const privacy = new TailscaleTopologyPrivacy();
   const login = create(TailscaleEndpointStatusSchema, {

@@ -8,11 +8,13 @@ const privateFieldLimit = 32_768;
 const privatePartLimit = 8192;
 const privateFieldLength = 2048;
 const privatePartsLengthLimit = 512 * 1024;
+const endpointTagScanLimit = 512;
 const shortName = /^[A-Za-z](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/u;
 const ipv4Alias = /(?:^|[^a-z0-9])(?:\d{1,3}[.-]){3}\d{1,3}(?=$|[^a-z0-9])/u;
 const expandedIpv6Alias = /(?:^|[^a-z0-9])(?:[a-f0-9]{1,4}[-:]){7}[a-f0-9]{1,4}(?=$|[^a-z0-9])/u;
 const compressedIpv6Alias = /(?:^|[^a-z0-9])[a-f0-9]{0,4}(?:[:-][a-f0-9]{1,4}){0,6}(?:::|--)(?:[a-f0-9]{1,4}[:-]){0,6}[a-f0-9]{0,4}(?=$|[^a-z0-9])/u;
 const ipv6Hextet = /^[a-f0-9]{1,4}$/u;
+const decimalOctet = /^\d{1,3}$/u;
 
 // Backend states recognized by sing-box v1.14.0 in experimental/locale/locale.go.
 export const tailscaleStateLabels = {
@@ -108,11 +110,21 @@ function* topologyPrivateFields(endpoints: readonly EndpointObservation[]) {
   }
 }
 
+function visibleLabel(value: string) {
+  return value.replace(/\p{Default_Ignorable_Code_Point}/gu, "");
+}
+
+function normalizedLabel(value: string) {
+  return visibleLabel(value).normalize("NFKC");
+}
+
 function* privateLabelParts(value: string) {
   for (let depth = 0; depth <= 2; depth++) {
-    const normalized = value.normalize("NFKC").toLowerCase();
+    const normalized = normalizedLabel(value).toLowerCase();
     if (/^(?:\d{1,3}\.){3}\d{1,3}$/u.test(normalized)) {
-      yield normalized.replaceAll(".", "-");
+      const octets = normalized.split(".").map(Number);
+      if (octets.every((octet) => octet <= 255)) yield { family: 4, address: octets.join(".") };
+      else yield normalized.replaceAll(".", "-");
       return;
     }
     const ipv6 = normalized.includes(":") && /^[\da-f.:]{2,45}$/u.test(normalized)
@@ -122,7 +134,7 @@ function* privateLabelParts(value: string) {
       if (observedAlias) yield observedAlias;
       // A hostname alias may collapse any zero run. Retain the canonical nonzero hextets as one value.
       const hextets = ipv6.slice(1, -1).split(":").filter((part) => part && part !== "0");
-      if (hextets.length) yield { ipv6: hextets.join("-") };
+      if (hextets.length) yield { family: 6, address: hextets.join("-") };
       return;
     }
     yield* normalized.match(/[a-z0-9-]+/gu) ?? [];
@@ -131,6 +143,37 @@ function* privateLabelParts(value: string) {
     if (decoded === null || decoded === normalized) return;
     value = decoded;
   }
+}
+
+function octetValue(word: string) {
+  if (!decimalOctet.test(word)) return undefined;
+  const value = Number(word);
+  return value <= 255 ? value : undefined;
+}
+
+function hasIpv4Alias(label: string, knownAddresses: ReadonlySet<string>) {
+  if (!knownAddresses.size) return false;
+  // Only dots and hyphens can separate octets. Spaces and other punctuation break the candidate.
+  for (const run of label.split(/[^a-z0-9.-]+/u)) {
+    const words = run.split(/[.-]/u);
+    for (let index = 0; index + 3 < words.length; index++) {
+      const b = octetValue(words[index + 1]);
+      const c = octetValue(words[index + 2]);
+      if (b === undefined || c === undefined) continue;
+      const first = words[index];
+      const last = words[index + 3];
+      for (let width = 1; width <= Math.min(first.length, 3); width++) {
+        const a = octetValue(first.slice(-width));
+        if (a === undefined) break;
+        for (let length = 1; length <= Math.min(last.length, 3); length++) {
+          const d = octetValue(last.slice(0, length));
+          if (d === undefined) break;
+          if (knownAddresses.has(`${a}.${b}.${c}.${d}`)) return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 function appendIpv6Hextet(address: string, hextet: string) {
@@ -168,12 +211,14 @@ function hasIpv6Alias(words: readonly string[], knownAddresses: ReadonlySet<stri
 /** Retains private label components observed on the current connection, including omitted rows. */
 export class TailscaleTopologyPrivacy {
   private readonly parts = new Map<string, boolean>();
+  private readonly ipv4Addresses = new Set<string>();
   private readonly ipv6Addresses = new Set<string>();
   private partsLength = 0;
   private limited = false;
 
   clear() {
     this.parts.clear();
+    this.ipv4Addresses.clear();
     this.ipv6Addresses.clear();
     this.partsLength = 0;
     this.limited = false;
@@ -186,7 +231,7 @@ export class TailscaleTopologyPrivacy {
   }
 
   private reserve(length: number) {
-    if (this.parts.size + this.ipv6Addresses.size === privatePartLimit ||
+    if (this.parts.size + this.ipv4Addresses.size + this.ipv6Addresses.size === privatePartLimit ||
         this.partsLength + length > privatePartsLengthLimit) return false;
     this.partsLength += length;
     return true;
@@ -201,9 +246,10 @@ export class TailscaleTopologyPrivacy {
       if (++scanned > privateFieldLimit || value.length > privateFieldLength) return this.withhold();
       for (const part of privateLabelParts(value)) {
         if (typeof part !== "string") {
-          if (!this.ipv6Addresses.has(part.ipv6)) {
-            if (!this.reserve(part.ipv6.length)) return this.withhold();
-            this.ipv6Addresses.add(part.ipv6);
+          const addresses = part.family === 4 ? this.ipv4Addresses : this.ipv6Addresses;
+          if (!addresses.has(part.address)) {
+            if (!this.reserve(part.address.length)) return this.withhold();
+            addresses.add(part.address);
           }
           continue;
         }
@@ -219,8 +265,10 @@ export class TailscaleTopologyPrivacy {
 
   allows(label: string) {
     if (this.limited) return false;
-    const normalized = label.normalize("NFKC").toLowerCase();
-    if (ipv4Alias.test(normalized) || expandedIpv6Alias.test(normalized) || compressedIpv6Alias.test(normalized))
+    const normalized = normalizedLabel(label).toLowerCase();
+    if (normalized.length > endpointTagScanLimit || ipv4Alias.test(normalized) ||
+        expandedIpv6Alias.test(normalized) || compressedIpv6Alias.test(normalized) ||
+        hasIpv4Alias(normalized, this.ipv4Addresses))
       return false;
     const words = normalized.split(/[^a-z0-9]+/u);
     if (hasIpv6Alias(words, this.ipv6Addresses)) return false;
@@ -232,7 +280,14 @@ export class TailscaleTopologyPrivacy {
 }
 
 function displayKey(tag: string) {
-  return tag.normalize("NFC").replace(/\s+/gu, " ");
+  return normalizedLabel(tag).replace(/\s+/gu, " ");
+}
+
+function displayEndpointTag(tag: string, redact: (value: string) => string) {
+  if (tag.length > endpointTagScanLimit) return "[redacted]";
+  const visible = visibleLabel(tag);
+  if (visible !== tag && redact(tag) !== tag) return "[redacted]";
+  return safeNativeText(visible, redact, 160);
 }
 
 export function tailscaleEndpoints(
@@ -242,7 +297,12 @@ export function tailscaleEndpoints(
   privacy = new TailscaleTopologyPrivacy(),
 ): TailscaleEndpoint[] {
   const canProject = privacy.retain(endpoints);
-  const redactLabel = (value: string) => /tskey-[\w-]+/iu.test(value) || !privacy.allows(value) ? "[redacted]" : redact(value);
+  const redactLabel = (value: string) => {
+    const visible = visibleLabel(value);
+    if (/tskey-[\w-]+/iu.test(visible) || !privacy.allows(value) ||
+        (visible !== value && redact(visible) !== visible)) return "[redacted]";
+    return redact(value);
+  };
   const cleanName = (name: string) => shortName.test(name) && safeNativeText(name, redactLabel, 63) === name
     ? name : undefined;
   const remaining = { peers: TAILSCALE_PEER_LIMIT, groups: TAILSCALE_GROUP_LIMIT };
@@ -250,7 +310,7 @@ export function tailscaleEndpoints(
   const rows = bounded.map<TailscaleEndpoint>((endpoint) => {
     const { endpointTag, backendState } = endpoint;
     const state = Object.hasOwn(tailscaleStateLabels, backendState) ? backendState as BackendState : "Unknown";
-    const tag = endpointTag ? safeNativeText(endpointTag, redactLabel, 160) : "";
+    const tag = endpointTag ? displayEndpointTag(endpointTag, redactLabel) : "";
     if (state !== "Running") return { tag, state };
     if (!canProject) return { tag, state, topologyLimited: true };
     const topology = projectTopology(endpoint, remaining, cleanName);
