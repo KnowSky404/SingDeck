@@ -111,6 +111,12 @@ The synthetic Chromium suite uses one origin and two browser tabs to verify that
 
 The official sing-box 1.14.0 loopback browser suite exercises the built-in dashboard and the existing single remembered connection slot. Switching to a second roster entry without opting in preserves the independently scoped remembered connection. The slot remains usable on a fresh visit. A denied roster edit preserves the saved binding, and a successful endpoint edit prevents the previous record from restoring. [Native browser tests](../e2e/native.spec.ts)
 
+### Bounded multi-instance overview evaluation
+
+A standalone Chromium probe used the existing HTTP gRPC-Web client against two authenticated official sing-box 1.14.0/Service API 4 cores on distinct loopback origins. It opened one probe at a time. Each performed one `GetVersion` and read the first `SubscribeStatus` frame with a 4.5-second overall per-profile deadline, then canceled that stream. The samples reported memory, goroutines, traffic tracking and zero inbound and outbound connections. The two local version-plus-first-frame measurements were 26 ms and 13 ms.
+
+A third loopback origin had no listener. It produced one version attempt and an unavailable result. The browser observed five RPC requests in total, two canceled Status streams and zero warning calls. The product overview and acceptance of its integrated browser flow remain pending. [Overview acceptance criteria](native-api-enhancement-plan.md#phase-3--multi-instance-management)
+
 ## Phase 4 — Tailscale endpoint status
 
 The stock sing-box 1.14.0/API 4 core ran in a disposable container with only loopback. Authenticated gRPC-Web reported an empty list without an endpoint and a named `NeedsLogin` endpoint with a fresh state directory, no assigned IPs and no peers. The core rejected an incorrect Bearer in both cases. The loopback control listener received no requests. The bundled SingDeck SDK and session also observed both reports, published only the projected state and canceled the detail stream on exit.
