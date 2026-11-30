@@ -501,7 +501,7 @@ Runtime Monitor and the Overview Traffic activity chart offer 1, 3 and 5 minute 
 
 ### Current Phase 5 acceptance candidate
 
-The frozen production candidate uses main commit `17cfb0040ee7aa4df72392669ad458b7f10b99bd`, tree `d3c53aff4f8c6fe1d6803fc200f6fa507b30cf49`, Bun 1.4.4, Node 24.22.3 and the checked-in lockfile. Main CI passed the full workflow. The candidate retains package version `0.10.0`. [Main CI](https://github.com/KnowSky404/SingDeck/actions/runs/46372525249) · [Candidate gates](development.md#candidates-and-publication)
+The archived baseline production candidate uses main commit `17cfb0040ee7aa4df72392669ad458b7f10b99bd`, tree `d3c53aff4f8c6fe1d6803fc200f6fa507b30cf49`, Bun 1.4.4, Node 24.22.3 and the checked-in lockfile. Main CI passed the full workflow. The baseline candidate uses package version `0.10.0`. [Main CI](https://github.com/KnowSky404/SingDeck/actions/runs/46372525249) · [Candidate gates](development.md#candidates-and-publication)
 
 The ZIP has 56 files at the static root. Its SHA-256 is `9abf36d6361da2672da13c464e4e58a57723170e85b9378bc763a09005049056`. The sorted SHA-256 file manifest with `dist/` paths has digest `affc89cbf2119213feb5560800fd340705dfd1d4e53a68d60d2f251b82d87c8a`. ZIP extraction preserved every file byte for byte, including the install manifest, icons and license notices. An isolated official sing-box 1.14.0 core downloaded this exact ZIP and served all 56 matching files under `/dashboard/`. The production assets also match the verified `7696330` build, so measurements from that artifact apply when their test inputs are equivalent.
 
@@ -514,7 +514,15 @@ The ZIP has 56 files at the static root. Its SHA-256 is `9abf36d6361da2672da13c4
 | Synthetic capacity | Connections exercised 1,000, 10,000 and 12,000 inputs, retaining at most 10,000 with 50 mounted rows. Logs accepted 12,800 paced messages, retaining 2,000 with 200 mounted rows. Outbounds exercised 20,000 entries and replacements with 60 mounted rows. A slower first 20,000-entry sample varied between runs and did not reproduce consistently on the same host. [Connections script](../scripts/measure-connection-capacity.ts) · [Logs script](../scripts/measure-log-capacity.ts) · [Outbounds script](../scripts/measure-outbound-capacity.ts) |
 | Sustained native Runtime Monitor | The byte-equivalent `7696330` production artifact ran 305.266 seconds at 1280 px on the official loopback core. The browser and independent observer matched 4,976,640 cumulative bytes in each direction. A deliberate browser stream interruption was followed by `GetVersion` and a replacement Status subscription, with fresh data within 2.380 seconds. A separate 24.450-second replay at 320 px confirmed the same recovery sequence. |
 
-Release acceptance remains open. The independent native Logs review recorded a P2 in credential handling. Reverify display, clipboard and downloads on a corrected candidate. Physical Android, physical iOS and the actual HTTPS target each have a pending acceptance procedure below. Record the tested source and artifact digest in the sanitized results.
+The archived baseline had an open P2 from the independent native Logs review. The corrected projection and its acceptance are recorded below.
+
+#### Native Logs credential privacy follow-up
+
+The repair at `95c87fa7a0bd8979ae4644c7e485fc7c6758e308` screens the authenticated Logs projection before the app retains its display and export text. The comparison covers display-equivalent formatting and checks the retained length boundary. Both retained fields discard direction controls. Ordinary log text, ANSI styling and source search follow the existing interface.
+
+One-worker Chromium at 1280 and 320 px passed Overview and Logs rendering, clipboard reads and exact downloaded text. The fixture used the built-in dashboard, real authorization and Status from official sing-box 1.14.0/API 4. A controlled synthetic log frame supplied the privacy cases. The test checked the exact outgoing disposable Bearer bytes and verified ordinary styled text and spacing. Separate real loopback cases confirmed exact source-to-Logs lookup at both widths. The 56-file `dist/` manifest had SHA-256 `b2eb9d4699805afccd2e2fc8c2939fa4c1425df7c759889b739ca07905031aba`. [Browser regression](../e2e/native.spec.ts) · [Projection tests](../tests/ansi.test.ts)
+
+Physical Android, physical iOS and the actual HTTPS target each have a pending acceptance procedure below. Record the tested source and artifact digest in the sanitized results.
 
 ### Physical Android Chrome acceptance
 
