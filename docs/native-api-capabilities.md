@@ -48,7 +48,7 @@ At `54cb805`, independent authenticated loopback clients used official sing-box 
 
 | RPC | Request → response | Kind | SDK | UI | Core dependency and known limits | Browser | Real core | Priority |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| SubscribeTailscaleStatus | Empty → TailscaleStatusUpdate | S | Yes | Settings → Tailscale endpoint status | `with_tailscale` for configured endpoints. Display projects a redacted tag and allowlisted backend state. An empty list reports no endpoints. | HTTP | Official loopback fixture reported empty and named `NeedsLogin` snapshots. The SDK and session canceled on route exit. | 4 |
+| SubscribeTailscaleStatus | Empty → TailscaleStatusUpdate | S | Yes | Settings → Tailscale endpoint status | `with_tailscale` for configured endpoints. The Running view projects bounded self and grouped peers, online state and the reported exit selection. | HTTP | [Private stock test tailnet](verification.md#read-only-peer-topology) verified current device, peer, exit and teardown observations. | 4 |
 | StartTailscalePing | TailscalePingRequest → TailscalePingResponse | S | — | — | Tailscale endpoint and peer. Results can carry errors and direct, relay or DERP information. | HTTP | — | 4 |
 | SetTailscaleExitNode | SetTailscaleExitNodeRequest → Empty | U | — | — | Tailscale endpoint and valid exit-node selection. Confirm effect in status. | HTTP | — | 4 |
 | TailscaleLogout | TailscaleLogoutRequest → Empty | U | — | — | Configured Tailscale endpoint. Changes login state. | HTTP | — | 4 evaluation |

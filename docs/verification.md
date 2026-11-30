@@ -139,6 +139,12 @@ The stock sing-box 1.14.0/API 4 core ran in a disposable container with only loo
 
 The production-preview Chromium regression uses separate synthetic gRPC-Web responses on desktop and 320 px emulated mobile. It checks on-demand subscription, configured and empty reports, unsupported status, absence of private native fields in the UI, keyboard focus and subscription cancellation. Session regressions verify that runtime and service recovery wait for compatible metadata and current status before reopening, and that a scoped credential denial cannot clear the primary credential without primary confirmation. [Browser regression](../e2e/tailscale-status.spec.ts) · [Session regressions](../tests/tailscale-status.test.ts)
 
+### Read-only peer topology
+
+Official sing-box 1.14.0/API 4, Headscale 0.29.8 and Tailscale 1.102.1 ran with two userspace peers, private DERP and a disjoint test MagicDNS domain. A pinned Chromium browser showed the reported self and grouped peer on desktop and 320 px, and the peer filter matched the displayed data. An independent native fixture client selected and then cleared the exit on the disposable tailnet. The browser's existing status stream observed both transitions, and leaving Settings closed it. The browser itself sent zero mutations. TLS validation remained enabled.
+
+Synthetic browser and session checks cover private alias filtering, Unicode endpoint label collisions, shared unread actions and a 1,500-peer frame. The large frame retains current endpoint status and bounds displayed peers to 128. A response above the 4 MiB envelope limit displays a fixed error and clears stale action targets. [Topology browser cases](../e2e/tailscale-topology.spec.ts) · [Topology unit cases](../tests/tailscale-topology.test.ts)
+
 ## Phase 4 — Taildrop inbox and download
 
 An official sing-box 1.14.0/API 4 Linux fixture ran in a loopback-only network namespace. Its named Tailscale endpoint stayed in `NeedsLogin` with zero peers while the authenticated HTTP gRPC-Web inbox stream reported one preseeded completed file. The reported name, size and modification time matched the file.
