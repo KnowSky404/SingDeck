@@ -206,7 +206,8 @@ export class InstanceSession {
   private topologyGeneration = 0;
   private detailScope?: AbortController;
   private resumeDeferredDetail?: () => void;
-  private nativeStatusRecovery?: { ready?: { generation: number; signal: AbortSignal } };
+  private nativeStatusAttempt?: AbortSignal;
+  private nativeStatusRecovery?: { readyGeneration?: number };
   private detailChannel: DetailChannel = "connections";
   private clashModeProbe?: AbortSignal;
   private clashModeChange?: AbortController;
@@ -375,6 +376,7 @@ export class InstanceSession {
     this.notificationHistory = [];
     this.topologyGeneration++;
     this.streamsStarted = false;
+    this.nativeStatusAttempt = undefined;
     this.nativeStatusRecovery = undefined;
     this.retainClosedOnResume = false;
     this.needsConnectionBaseline = false;
@@ -760,7 +762,7 @@ export class InstanceSession {
     this.cancelBootRead();
     const generation = this.revalidationGeneration;
     this.validatedGeneration = undefined;
-    if (this.nativeStatusRecovery) this.nativeStatusRecovery.ready = undefined;
+    if (this.nativeStatusRecovery) this.nativeStatusRecovery.readyGeneration = undefined;
     const controller = new AbortController();
     const signal = AbortSignal.any([parent, controller.signal]);
     const promise = this.readMetadata(signal)
@@ -1027,14 +1029,18 @@ export class InstanceSession {
     }
   }
   private async stream(channel: Channel, parentSignal: AbortSignal) {
+    const native = this.profile.mode === "native";
     let attempt = 0;
     while (!parentSignal.aborted) {
       if (requiresEndpointReadiness(channel) && !this.canReadEndpointStatus()) return;
-      if (channel === this.detailChannel && this.profile.mode === "native") {
+      if (channel === this.detailChannel && native) {
         if (this.pending.phase === "error" && this.pending.streamErrors.status) return;
         const recovery = this.nativeStatusRecovery;
-        // A lifecycle change or aborted Status attempt can invalidate an earlier wakeup.
-        if (recovery && (recovery.ready?.generation !== this.revalidationGeneration || recovery.ready.signal.aborted)) {
+        // The watchdog can abort Status before its iterator reports the interruption.
+        if (
+          this.nativeStatusAttempt?.aborted ||
+          (recovery && recovery.readyGeneration !== this.revalidationGeneration)
+        ) {
           // Keep the selected scope and retry state while native status revalidates.
           await this.waitForDetailStatus(parentSignal);
           continue;
@@ -1078,6 +1084,7 @@ export class InstanceSession {
           return now;
         };
         if (channel === "status") {
+          if (native) this.nativeStatusAttempt = scope.signal;
           if (attempt > 0) {
             let validation = await this.revalidateMetadata(parentSignal);
             while (!parentSignal.aborted && validation.generation !== this.revalidationGeneration)
@@ -1135,7 +1142,7 @@ export class InstanceSession {
             if (this.nativeStatusRecovery) {
               const generation = this.revalidationGeneration;
               if (this.validatedGeneration === generation) {
-                this.nativeStatusRecovery.ready = { generation, signal: scope.signal };
+                this.nativeStatusRecovery.readyGeneration = generation;
                 this.resumeDeferredDetail?.();
               } else if (this.serviceRecoveryGeneration === undefined && fallbackGeneration !== generation) {
                 // IDLE retires metadata. Keep reading frames and leave later generations to their owner.
@@ -1359,7 +1366,7 @@ export class InstanceSession {
           this.profile.preferences.autoReconnect &&
           canRetry(error) &&
           !(error instanceof CompatibilityError);
-        if (channel === "status" && this.profile.mode === "native")
+        if (channel === "status" && native)
           this.nativeStatusRecovery = retry ? {} : undefined;
         if (channel === "status" && !retry) {
           this.cancelRevalidation();
