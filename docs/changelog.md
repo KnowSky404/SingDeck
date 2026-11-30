@@ -4,6 +4,7 @@
 
 - View the current workspace and sample up to two explicitly selected saved inactive instances from Instances. The inactive readings stay in the current visit.
 - View live Taildrop unread counts from Tailscale endpoint status and confirm marking an inbox read. The core reports the new count and keeps the files.
+- View live Taildrop receive progress and confirm cancellation of one current incoming transfer.
 
 ## 0.10.0
 
