@@ -16,7 +16,7 @@ it("keeps label preparation within two decode steps and preserves the original s
   const check = vi.fn(redact);
   const prepare = vi.fn(redact);
   expect(safeNativeText(threeTimes, check, 160, prepare)).toBe(threeTimes);
-  expect(prepare.mock.calls).toEqual([[threeTimes], [twice]]);
+  expect(prepare.mock.calls).toEqual([[threeTimes], [twice], [once]]);
   expect(check).not.toHaveBeenCalledWith(literal);
   check.mockClear();
   expect(safeNativeText("fleet+%6Eotes", check, 160)).toBe("fleet+%6Eotes");
@@ -107,6 +107,32 @@ it("redacts endpoint tags reflecting current or previous private identity while 
   expect(tailscaleEndpoints([ordinary], redact, undefined, privacy)).toEqual([
     { tag: "edge-1", state: "Running", unreadFileCount: 2 },
   ]);
+});
+
+it("masks retained identity, credential and URL markers split by ANSI at the second decode", () => {
+  const privacy = new TailscaleTopologyPrivacy();
+  const previous = create(TailscaleEndpointStatusSchema, {
+    backendState: "Stopped", self: { stableID: "fixture-sensitive-identity" },
+  });
+  tailscaleEndpoints([previous], redact, undefined, privacy);
+
+  const wrap = (value: string) => encodeURIComponent(encodeURIComponent(value));
+  const privateTags = [
+    wrap("room-fixture-sensitive-\u001b[31midentity\u001b[0m-backup"),
+    wrap("author\u001b[31mization\u001b[0m: placeholder"),
+    wrap("https\u001b[31m:\u001b[0m/\u001b[31m/\u001b[0mfixture.invalid"),
+  ];
+  const ordinaryTag = wrap("room-fixture-inventory-\u001b[31mnotes\u001b[0m-backup");
+  const endpoints = [...privateTags, ordinaryTag].map((endpointTag) => create(TailscaleEndpointStatusSchema, {
+    endpointTag, backendState: "Running", canShareFiles: true, unreadFileCount: 1,
+  }));
+  const register = vi.fn(() => 17);
+
+  expect(tailscaleEndpoints(endpoints, redact, register, privacy)).toEqual([
+    ...privateTags.map(() => ({ tag: "[redacted]", state: "Running" })),
+    { tag: ordinaryTag, state: "Running", unreadFileCount: 1, taildropReadTarget: 17 },
+  ]);
+  expect(register.mock.calls).toEqual([[ordinaryTag, 1]]);
 });
 
 it("uses generic labels for address-shaped names and for a reported exit sharing the self identity", () => {
