@@ -3,6 +3,12 @@
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/geist";
 
+/* Keep the documentation allowlist outside utility detection. */
+@source not "../../README.md";
+@source not "../../README.zh-CN.md";
+@source not "../../docs/roadmap.md";
+@source not "../../docs/verification.md";
+
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
