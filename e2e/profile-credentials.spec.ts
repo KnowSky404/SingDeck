@@ -55,9 +55,13 @@ async function installFixture(page: Page) {
   const trailer = (status: number) => frame(new TextEncoder().encode(`grpc-status: ${status}\r\n`), 128);
   await page.addInitScript(({ rpc, prefix, expected, replacement, frames, empty, allowed, denied }) => {
     const observed: FixtureRequest[] = [];
+    const canceledStatus: string[] = [];
     const rejectedInstances = new Set<string>();
     document.addEventListener("credential-fixture-requests", () => {
       document.dispatchEvent(new CustomEvent("credential-fixture-observed", { detail: [...observed] }));
+    });
+    document.addEventListener("credential-fixture-cancellations", () => {
+      document.dispatchEvent(new CustomEvent("credential-fixture-canceled-status", { detail: [...canceledStatus] }));
     });
     document.addEventListener("credential-fixture-reject-version", (event) => {
       rejectedInstances.add((event as CustomEvent<string>).detail);
@@ -81,6 +85,11 @@ async function installFixture(page: Page) {
       const headers = { "content-type": "application/grpc-web+proto" };
       const bytes = Uint8Array.from(frames[method as keyof typeof frames] ?? empty);
       let stop = () => {};
+      let canceled = false;
+      const recordCancellation = () => {
+        if (method === "SubscribeStatus" && !canceled) canceledStatus.push(instance);
+        canceled = true;
+      };
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
           if (rejected) {
@@ -96,6 +105,7 @@ async function installFixture(page: Page) {
           }
           const timer = method === "SubscribeStatus" ? setInterval(() => controller.enqueue(bytes), 200) : undefined;
           const abort = () => {
+            recordCancellation();
             stop();
             controller.error(signal?.reason);
           };
@@ -113,7 +123,10 @@ async function installFixture(page: Page) {
           if (method === "SubscribeStatus")
             document.addEventListener("credential-fixture-reject-status", rejectStatus, { once: true });
         },
-        cancel: () => stop(),
+        cancel() {
+          recordCancellation();
+          stop();
+        },
       });
       return new Response(body, { headers });
     };
@@ -137,6 +150,17 @@ function fixtureRequests(page: Page) {
     }, { once: true });
     document.dispatchEvent(new Event("credential-fixture-requests"));
     return observed;
+  });
+}
+
+function canceledStatusSubscriptions(page: Page) {
+  return page.evaluate(() => {
+    let canceled: string[] = [];
+    document.addEventListener("credential-fixture-canceled-status", (event) => {
+      canceled = (event as CustomEvent<string[]>).detail;
+    }, { once: true });
+    document.dispatchEvent(new Event("credential-fixture-cancellations"));
+    return canceled;
   });
 }
 
@@ -855,3 +879,91 @@ test("preserves a replacement credential when a stale row forgets its prior reco
   await page.evaluate((name) => navigator.locks.request(name, () => {}), databaseName);
   expect(await savedRecordReferences(page)).toEqual(replacement);
 });
+
+for (const { revised, temporary } of [
+  { revised: "alpha", temporary: false },
+  { revised: "alpha", temporary: true },
+  { revised: "beta", temporary: false },
+] as const) {
+  const title = revised === "beta"
+    ? "peer v2 endpoint edit keeps the unrelated live workspace"
+    : `peer v2 endpoint edit ends the live ${temporary ? "temporary" : "saved"} binding`;
+  test(title, async ({ page, context, baseURL }) => {
+    await seedInstances(page, baseURL!, "1".repeat(32));
+    await manageInstances(page);
+    const enable = await openEnableDialog(page);
+    await confirmEnable(enable);
+    await expect(enable).toBeHidden();
+    await expect.poll(() => databaseVersion(page)).toBe(2);
+
+    const peer = await context.newPage();
+    const viewport = page.viewportSize();
+    if (viewport) await peer.setViewportSize(viewport);
+    await installFixture(peer);
+    await peer.goto("/#/instances");
+    await expect(peer.getByRole("button", { name: "Add instance", exact: true })).toBeEnabled();
+    await expect(peer.getByRole("button", { name: enableTitle, exact: true })).toBeHidden();
+
+    await selectInstance(page, "alpha");
+    const admitted: Instance = temporary ? "beta" : "alpha";
+    if (temporary) {
+      const restoreWrites = await page.evaluateHandle(() => {
+        const setItem = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key, value) {
+          if (key === "singdeck.profiles.v2") throw new DOMException("Fixture denied roster write", "QuotaExceededError");
+          setItem.call(this, key, value);
+        };
+        return () => { Storage.prototype.setItem = setItem; };
+      });
+      try {
+        await page.getByLabel("API endpoint", { exact: true }).fill(`${baseURL}${fixturePrefix}${admitted}`);
+        await page.getByLabel("Bearer token", { exact: true }).fill(credentials[admitted]);
+        await page.getByRole("button", { name: "Connect", exact: true }).click();
+        await expect(connected(page)).toBeVisible();
+        await expectVersionAdmission(page, admitted);
+      } finally {
+        await restoreWrites.evaluate((restore) => restore());
+        await restoreWrites.dispose();
+      }
+    } else {
+      await enterToken(page, admitted);
+      await expect.poll(async () => Boolean(await storedCredentialId(page, "alpha"))).toBe(true);
+    }
+    await expect.poll(async () => (await fixtureRequests(page)).filter(({ method }) => method === "SubscribeStatus"))
+      .toEqual([{ instance: admitted, method: "SubscribeStatus", matched: true, rejected: false }]);
+    expect(await canceledStatusSubscriptions(page)).toEqual([]);
+
+    const revisedEndpoint = `${baseURL}${fixturePrefix}${revised}-updated`;
+    await page.evaluate((updatedEndpoint) => {
+      window.addEventListener("storage", (event) => {
+        if (event.key === "singdeck.profile-credentials.changed" &&
+          localStorage.getItem("singdeck.profiles.v2")?.includes(updatedEndpoint))
+          document.documentElement.dataset.peerRoster = "committed";
+      });
+    }, revisedEndpoint);
+    const editor = await openInstanceEditor(peer, revised);
+    const endpoint = editor.getByLabel("API endpoint", { exact: true });
+    await expect(endpoint).toHaveValue(`${baseURL}${fixturePrefix}${revised}`);
+    await endpoint.fill(revisedEndpoint);
+    await editor.getByRole("button", { name: "Save instance", exact: true }).click();
+    await expect(editor).toBeHidden();
+    await expect(page.locator("html")).toHaveAttribute("data-peer-roster", "committed");
+
+    if (revised === "alpha") {
+      await expect.poll(() => canceledStatusSubscriptions(page)).toEqual([admitted]);
+      await expect(page.getByLabel("API endpoint", { exact: true })).toHaveValue(revisedEndpoint);
+      await expect.poll(async () => (await page.getByLabel("Bearer token", { exact: true }).inputValue()).length).toBe(0);
+      await expect(page.getByRole("button", { name: "Connect", exact: true })).toBeEnabled();
+    } else {
+      await manageInstances(page);
+      await expect(page.getByText(revisedEndpoint, { exact: true })).toBeVisible();
+      await expect(connected(page)).toBeVisible();
+      expect(await canceledStatusSubscriptions(page)).toEqual([]);
+    }
+    const requests = await fixtureRequests(page);
+    expect(requests.some(({ instance }) => instance === `${revised}-updated`)).toBe(false);
+    expect(requests.filter(({ method }) => method === "GetVersion")).toEqual([
+      { instance: admitted, method: "GetVersion", matched: true, rejected: false },
+    ]);
+  });
+}
