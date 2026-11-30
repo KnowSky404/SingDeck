@@ -58,6 +58,7 @@ import {
   readCredentialStorageMode,
   readCredentialStorageModeHint,
   readCredentialVault,
+  readCredentialVaultAfterLock,
   rememberVaultCredential,
   reserveVaultCredentialUnderLock,
   restoreVaultCredential,
@@ -173,6 +174,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const connectionClaim = useRef<AbortController>(null);
   const restoreOnBoot = useRef(true);
   const credentialRead = useRef(0);
+  const credentialRefresh = useRef<{ controller: AbortController; peerChange: boolean }>(null);
   const savedConnection = useRef<{
     id: string;
     profile: Profile;
@@ -213,12 +215,31 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setConnectionFormRevision((current) => current + 1);
     setStorageError(error);
   }, [selectInstance, updateRoster]);
-  const refreshCredentialStorage = useCallback((signal?: AbortSignal) => {
+  const refreshCredentialStorage = useCallback((signal?: AbortSignal, peerChange = false) => {
+    const previousRefresh = credentialRefresh.current;
+    previousRefresh?.controller.abort();
+    const controller = new AbortController();
+    const refresh = { controller, peerChange: peerChange || previousRefresh?.peerChange === true };
+    credentialRefresh.current = refresh;
+    const scope = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
     const read = ++credentialRead.current;
-    return readCredentialStorageModeHint(signal).then(async (mode) => {
-      if (signal?.aborted || read !== credentialRead.current) return;
-      const current = mode === "per-profile" ? await readCredentialVault(signal) : undefined;
-      if (signal?.aborted || read !== credentialRead.current) return;
+    const isCurrent = () => !scope.aborted && read === credentialRead.current;
+    return readCredentialStorageModeHint(scope).then(async (mode) => {
+      if (!isCurrent()) return;
+      let current: VaultState | undefined;
+      if (mode === "per-profile") {
+        try {
+          current = await readCredentialVault(scope);
+        } catch (error) {
+          if (!isCurrent() || !refresh.peerChange || !(error instanceof DOMException) || error.name !== "TimeoutError")
+            throw error;
+          // Lock release has no storage event. Keep the latest peer observation queued.
+          setCredentialStorage("unavailable");
+          restoreOnBoot.current = false;
+          current = await readCredentialVaultAfterLock(scope);
+        }
+      }
+      if (!isCurrent()) return;
       if (!current && (mode === "per-profile" || profileStorageMode.current === "per-profile"))
         throw new Error(storageUnknown);
       if (current) {
@@ -250,7 +271,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setRestoringSelection(getRememberedSelection());
       }
     }).catch(() => {
-      if (!signal?.aborted && read === credentialRead.current) {
+      if (isCurrent()) {
         if (restoreOnBoot.current) {
           try {
             hasPerProfileRoster();
@@ -264,6 +285,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         restoreOnBoot.current = false;
         setStorageError(storageUnknown);
       }
+    }).finally(() => {
+      if (credentialRefresh.current === refresh) credentialRefresh.current = null;
     });
   }, [refreshStaleConnection, selectInstance, updateRoster]);
   useEffect(() => {
@@ -273,11 +296,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     function onStorage(event: StorageEvent) {
       if (event.key === credentialVaultChangeKey || event.key === null ||
         (event.key === perProfileStorageKey && profileStorageMode.current === "per-profile"))
-        void refreshCredentialStorage(scope.signal);
+        void refreshCredentialStorage(scope.signal, true);
     }
     addEventListener("storage", onStorage);
     return () => {
       scope.abort();
+      credentialRefresh.current?.controller.abort();
       removeEventListener("storage", onStorage);
     };
   }, [refreshCredentialStorage]);
@@ -285,6 +309,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (isolatedTemporaryRoster.current) return true;
     isolatedTemporaryRoster.current = true;
     ++credentialRead.current;
+    credentialRefresh.current?.controller.abort();
     profileStorageMode.current = "legacy";
     setDisplayedStorageMode("legacy");
     setCredentialStorage("unavailable");
@@ -1006,6 +1031,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       try {
         const state = await enableCredentialVault(expectedId);
         ++credentialRead.current;
+        credentialRefresh.current?.controller.abort();
         profileStorageMode.current = "per-profile";
         setDisplayedStorageMode("per-profile");
         const latest = state.roster;
@@ -1149,9 +1175,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setStorageError(warning);
       if (saved) {
         void revokeOwnedLegacyCredential(saved.profile, id, true).then((mode) => {
+          // A legacy marker alone does not confirm deletion of the encrypted slot.
+          if (mode !== "per-profile") return;
           setRestoredSelection((current) => current?.id === id ? undefined : current);
           setStorageError((current) => current === warning ? undefined : current);
-          return refreshAfterRevocation(mode);
+          return refreshCredentialStorage();
         }).catch(() => undefined);
       }
     }).finally(() => setDisconnecting(false));
