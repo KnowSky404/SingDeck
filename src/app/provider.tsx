@@ -52,6 +52,7 @@ import {
   forgetAllVaultCredentialsIfEnabledUnderLock,
   forgetVaultCredential,
   forgetVaultProfileUnderLock,
+  isCredentialVaultStorageChange,
   markOwnedLegacyCredentialRevoked,
   markVaultCredentialRevoked,
   queueVaultCredentialRevocation,
@@ -67,6 +68,7 @@ import {
   type VaultReference,
   type VaultState,
 } from "@/features/instances/credential-vault";
+import { sampleInactiveInstance, type InstanceOverviewResult } from "@/features/instances/foreground-overview";
 import { WorkspaceContext } from "./context";
 import { loadDefaultWorkspacePage, saveDefaultWorkspacePage, type DefaultWorkspacePage } from "./default-workspace-page";
 import {
@@ -136,6 +138,11 @@ function latestRoster(mode: ProfileStorageMode) {
   }
 }
 
+function hasActiveNativeTransport(session: InstanceSession) {
+  const phase = session.getSnapshot().phase;
+  return session.profile.mode === "native" && phase !== "disconnected" && phase !== "error";
+}
+
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [profiles, setProfiles] = useState(loadProfiles);
   const [defaultPreference, setDefaultPreference] = useState(readDefaultInstance);
@@ -146,15 +153,28 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const profileStorageMode = useRef<ProfileStorageMode>("legacy");
   const isolatedTemporaryRoster = useRef(false);
   const selected = useRef(activeId);
+  const overviewAuthority = useRef<AbortController>(null);
+  const invalidateInstanceOverview = useCallback(() => {
+    const previous = overviewAuthority.current;
+    overviewAuthority.current = null;
+    previous?.abort();
+  }, []);
+  const captureInstanceOverviewAuthority = useCallback(() => {
+    overviewAuthority.current ??= new AbortController();
+    return overviewAuthority.current.signal;
+  }, []);
   const [temporaryEndpoint, setTemporaryEndpoint] = useState<TemporaryEndpoint>();
   const updateRoster = useCallback((next: Profile[]) => {
+    if (overviewAuthority.current && roster.current.some((before) =>
+      !sameProfileBinding(before, next.find(({ id }) => id === before.id)))) invalidateInstanceOverview();
     roster.current = next;
     setProfiles(next);
-  }, []);
+  }, [invalidateInstanceOverview]);
   const selectInstance = useCallback((id: string) => {
+    if (selected.current !== id) invalidateInstanceOverview();
     selected.current = id;
     setActiveId(id);
-  }, []);
+  }, [invalidateInstanceOverview]);
   const [tokens, setTokens] = useState<Record<string, string>>({});
   const [shouldConnect, setShouldConnect] = useState<false | number | RememberedConnectionStart | ManualConnection>(false);
   const [credentialStorage, setCredentialStorage] = useState<CredentialStorage | undefined>(() => canRememberConnection() ? undefined : "legacy");
@@ -305,6 +325,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       removeEventListener("storage", onStorage);
     };
   }, [refreshCredentialStorage]);
+  useEffect(() => {
+    function onStorage(event: StorageEvent) {
+      if (event.key === perProfileStorageKey || isCredentialVaultStorageChange(event.key))
+        invalidateInstanceOverview();
+    }
+    addEventListener("storage", onStorage);
+    addEventListener(credentialVaultChangeKey, invalidateInstanceOverview);
+    return () => {
+      removeEventListener("storage", onStorage);
+      removeEventListener(credentialVaultChangeKey, invalidateInstanceOverview);
+      invalidateInstanceOverview();
+    };
+  }, [invalidateInstanceOverview]);
   const isolateTemporaryRoster = useCallback(() => {
     if (isolatedTemporaryRoster.current) return true;
     isolatedTemporaryRoster.current = true;
@@ -452,7 +485,20 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       ),
     [profileId, mode, endpoint, endpointRevision, tls, autoReconnect, intervalMs, windowSeconds, token, mockControl],
   );
-  useLayoutEffect(() => { activeSession.current = session; }, [session]);
+  useLayoutEffect(() => {
+    activeSession.current = session;
+    let active = hasActiveNativeTransport(session);
+    const unsubscribe = session.subscribe(() => {
+      const next = hasActiveNativeTransport(session);
+      if (active === next) return;
+      active = next;
+      invalidateInstanceOverview();
+    });
+    return () => {
+      unsubscribe();
+      invalidateInstanceOverview();
+    };
+  }, [session, invalidateInstanceOverview]);
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
   useEffect(() => {
     if (!shouldConnect) return session.disconnect;
@@ -894,6 +940,20 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }, signal);
     return probe?.response;
   }
+  async function sampleSavedInstance(binding: Profile, signal: AbortSignal): Promise<InstanceOverviewResult> {
+    signal.throwIfAborted();
+    const reference = vault?.records.find((entry) => entry.profileId === binding.id &&
+      entry.endpoint === binding.endpoint && entry.endpointRevision === binding.endpointRevision);
+    if (!reference) return { kind: "unavailable" };
+    const scope = AbortSignal.any([signal, captureInstanceOverviewAuthority()]);
+    const origin = new URL(reference.endpoint).origin;
+    return sampleInactiveInstance(reference, () => {
+      const current = activeSession.current;
+      if (!current || !hasActiveNativeTransport(current)) return;
+      if (current.profile.id === binding.id) return "unavailable";
+      if (new URL(current.profile.endpoint).origin === origin) return "deferred";
+    }, scope);
+  }
   function saveProfile(binding: Profile, requestedEndpoint: string, token: string, remember: boolean) {
     const previousSelection = credentialStorage === "legacy" ? getRememberedSelection() ?? undefined : undefined;
     const previousId = previousSelection?.id;
@@ -1205,6 +1265,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         t,
         saveProfile,
         probeProfile,
+        captureInstanceOverviewAuthority,
+        sampleSavedInstance,
         connectionFormRevision,
         selectProfile,
         saveInstance,

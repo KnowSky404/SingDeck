@@ -50,6 +50,8 @@ function renderInventory(session: InstanceSession, snapshot: Snapshot, reportedT
       setDefaultInstance: async () => undefined,
       saveProfile: noop,
       probeProfile: async () => undefined,
+      captureInstanceOverviewAuthority: () => new AbortController().signal,
+      sampleSavedInstance: async () => ({ kind: "unavailable" as const }),
       connectionFormRevision: 0,
       connect: noop,
       disconnect: noop,

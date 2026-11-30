@@ -48,6 +48,8 @@ const workspace: Workspace = {
   setDefaultInstance: async () => undefined,
   saveProfile: noop,
   probeProfile: async () => undefined,
+  captureInstanceOverviewAuthority: () => new AbortController().signal,
+  sampleSavedInstance: async () => ({ kind: "unavailable" }),
   connectionFormRevision: 0,
   connect: noop,
   disconnect: noop,
