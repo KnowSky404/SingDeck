@@ -241,13 +241,16 @@ test("revokes mark-read and hides IPv6 aliases embedded in labels after observin
   const token = randomBytes(24).toString("hex");
   const address = "fd7a:115c:a1e0::22";
   const aliases = ["edgefd7a-115c-a1e0-0022device", "edgefd7a-115c-a1e0--22device"];
+  const invisibleAliases = ["edgefd7a-115c-a1\uFE0Fe0-0022device", "edgefd7a-115c-a1\u034Fe0--22device"];
   const nearMatch = "edgefd7a-115c-a1e1-0022device";
   const sourceName = "address-source";
   const peers = [...aliases, nearMatch].map((hostName) => ({ hostName, online: true }));
   const topology = { endpointTag: "fixture-embedded", backendState: "Running", userGroups: [{ peers }] };
-  const fileEndpoints = [...aliases, nearMatch].map((endpointTag) => ({
+  const fileEndpoint = (endpointTag: string) => ({
     endpointTag, backendState: "Running", canShareFiles: true, unreadFileCount: 2,
-  }));
+  });
+  const fileEndpoints = [...aliases, nearMatch].map(fileEndpoint);
+  const retainedEndpoints = [...fileEndpoints, ...invisibleAliases.map(fileEndpoint)];
   const initial = { endpoints: [topology, ...fileEndpoints] };
   const fixture = createTopologyFixture(new URL(baseURL).origin, token, initial);
   try {
@@ -270,24 +273,124 @@ test("revokes mark-read and hides IPv6 aliases embedded in labels after observin
 
     fixture.publish({ endpoints: [{ ...topology, userGroups: [{ peers: [...peers, {
       hostName: sourceName, online: true, tailscaleIPs: [address],
-    }] }] }, ...fileEndpoints] });
+    }] }] }, ...retainedEndpoints] });
     await expect(source).toBeVisible();
     await expect(dialog).toBeHidden();
-    await expect(page.getByRole("heading", { name: "[redacted]", exact: true })).toHaveCount(2);
+    const redacted = page.getByRole("heading", { name: "[redacted]", exact: true });
+    await expect(redacted).toHaveCount(4);
     await expect(group.getByText("Peer 1", { exact: true })).toBeVisible();
     await expect(group.getByText("Peer 2", { exact: true })).toBeVisible();
     await expect(group.getByText(nearMatch, { exact: true })).toBeVisible();
     await expect(nearHeading.locator("..").getByRole("button", { name: "Mark inbox read", exact: true })).toBeEnabled();
     await expect(mark).toHaveCount(1);
-    await expectPrivateFieldsHidden(page, [token, address, ...aliases]);
+    await expectPrivateFieldsHidden(page, [token, address, ...aliases, ...invisibleAliases]);
 
-    fixture.publish(initial);
+    fixture.publish({ endpoints: [topology, ...retainedEndpoints] });
     await expect(source).toHaveCount(0);
-    await expect(page.getByRole("heading", { name: "[redacted]", exact: true })).toHaveCount(2);
+    await expect(redacted).toHaveCount(4);
     await expect(group.getByText("Peer 1", { exact: true })).toBeVisible();
     await expect(group.getByText("Peer 2", { exact: true })).toBeVisible();
     await expect(mark).toHaveCount(1);
-    await expectPrivateFieldsHidden(page, [token, address, ...aliases]);
+    await expectPrivateFieldsHidden(page, [token, address, ...aliases, ...invisibleAliases]);
+    expect(fixture.subscriptions()).toBe(1);
+    expect(fixture.unexpectedMethods).toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("masks attached IPv4 aliases and revokes their held mark-read target", async ({ page, baseURL, isMobile }) => {
+  if (!baseURL) throw new Error("The Playwright app URL is required.");
+  if (isMobile) await page.setViewportSize({ width: 320, height: 740 });
+  const token = randomBytes(24).toString("hex");
+  const address = "192.0.2.27";
+  const dotted = "edge192.0.2.27device";
+  const padded = "edge192-000-002-027device";
+  const nearMatch = "edge192-000-003-027device";
+  const peers = [padded, nearMatch].map((hostName) => ({ hostName, online: true }));
+  const topology = { endpointTag: "fixture-addresses", backendState: "Running", userGroups: [{ peers }] };
+  const fileEndpoints = [dotted, padded, nearMatch].map((endpointTag) => ({
+    endpointTag, backendState: "Running", canShareFiles: true, unreadFileCount: 2,
+  }));
+  const initial = { endpoints: [topology, ...fileEndpoints] };
+  const fixture = createTopologyFixture(new URL(baseURL).origin, token, initial);
+  try {
+    await openSettings(page, fixture);
+    await page.getByRole("link", { name: "Tailscale endpoint status", exact: true }).press("Enter");
+
+    const group = page.getByRole("heading", { name: "Peer group 1", exact: true }).locator("..");
+    const mark = page.getByRole("button", { name: "Mark inbox read", exact: true });
+    const dialog = page.getByRole("dialog", { name: "Mark inbox read?", exact: true });
+    const nearHeading = page.getByRole("heading", { name: nearMatch, exact: true });
+    const source = page.getByText("address-source", { exact: true });
+    const redacted = page.getByRole("heading", { name: "[redacted]", exact: true });
+    await expect(group.getByText(padded, { exact: true })).toBeVisible();
+    await expect(mark).toHaveCount(3);
+    await page.getByRole("heading", { name: dotted, exact: true }).locator("..").getByRole("button", {
+      name: "Mark inbox read", exact: true,
+    }).click();
+    await expect(dialog.getByText(dotted, { exact: true })).toBeVisible();
+
+    fixture.publish({ endpoints: [{ ...topology, userGroups: [{ peers: [...peers, {
+      hostName: "address-source", online: true, tailscaleIPs: [address],
+    }] }] }, ...fileEndpoints] });
+    await expect(source).toBeVisible();
+    await expect(dialog).toBeHidden();
+    await expect(redacted).toHaveCount(2);
+    await expect(group.getByText("Peer 1", { exact: true })).toBeVisible();
+    await expect(group.getByText(nearMatch, { exact: true })).toBeVisible();
+    await expect(nearHeading.locator("..").getByRole("button", { name: "Mark inbox read", exact: true })).toBeEnabled();
+    await expect(mark).toHaveCount(1);
+    await expectPrivateFieldsHidden(page, [token, address, dotted, padded]);
+
+    fixture.publish(initial);
+    await expect(source).toHaveCount(0);
+    await expect(redacted).toHaveCount(2);
+    await expect(group.getByText("Peer 1", { exact: true })).toBeVisible();
+    await expect(mark).toHaveCount(1);
+    await expectPrivateFieldsHidden(page, [token, address, dotted, padded]);
+    expect(fixture.subscriptions()).toBe(1);
+    expect(fixture.unexpectedMethods).toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("revokes a held mark-read target when an invisible tag creates a visible duplicate", async ({ page, baseURL, isMobile }) => {
+  if (!baseURL) throw new Error("The Playwright app URL is required.");
+  if (isMobile) await page.setViewportSize({ width: 320, height: 740 });
+  const token = randomBytes(24).toString("hex");
+  const plainTag = "shared-target";
+  const invisibleTag = "shared-tar\u034Fget";
+  const separateTag = "separate-target";
+  const endpoint = (endpointTag: string) => ({
+    endpointTag, backendState: "Running", canShareFiles: true, unreadFileCount: 2,
+  });
+  const initial = { endpoints: [endpoint(plainTag), endpoint(separateTag)] };
+  const fixture = createTopologyFixture(new URL(baseURL).origin, token, initial);
+  try {
+    await openSettings(page, fixture);
+    await page.getByRole("link", { name: "Tailscale endpoint status", exact: true }).press("Enter");
+
+    const plain = page.getByRole("heading", { name: plainTag, exact: true });
+    const separate = page.getByRole("heading", { name: separateTag, exact: true });
+    const mark = page.getByRole("button", { name: "Mark inbox read", exact: true });
+    const dialog = page.getByRole("dialog", { name: "Mark inbox read?", exact: true });
+    await expect(mark).toHaveCount(2);
+    await plain.locator("..").getByRole("button", { name: "Mark inbox read", exact: true }).click();
+    await expect(dialog.getByText(plainTag, { exact: true })).toBeVisible();
+
+    fixture.publish({ endpoints: [...initial.endpoints, endpoint(invisibleTag)] });
+    await expect(dialog).toBeHidden();
+    await expect(plain).toHaveCount(2);
+    await expect(plain.locator("..").getByRole("button", { name: "Mark inbox read", exact: true })).toHaveCount(0);
+    await expect(separate.locator("..").getByRole("button", { name: "Mark inbox read", exact: true })).toBeEnabled();
+    await expect(mark).toHaveCount(1);
+    await expectPrivateFieldsHidden(page, [token, invisibleTag]);
+
+    fixture.publish(initial);
+    await expect(plain).toHaveCount(1);
+    await expect(mark).toHaveCount(2);
     expect(fixture.subscriptions()).toBe(1);
     expect(fixture.unexpectedMethods).toEqual([]);
   } finally {
