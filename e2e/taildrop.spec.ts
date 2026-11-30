@@ -5,6 +5,7 @@ import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import {
+  CancelTaildropReceivingRequestSchema,
   ConnectionEventsSchema,
   DeleteTaildropFileRequestSchema,
   DownloadTaildropFileChunkSchema,
@@ -36,7 +37,8 @@ async function readRequest(request: IncomingMessage) {
   return packet.subarray(5);
 }
 
-type InboxState = "initial" | "replacement" | "deleted" | "absent" | "empty" | "limits";
+type InboxState = "initial" | "replacement" | "deleted" | "absent" | "empty" | "limits" |
+  "receiving-replaced" | "receiving-canceled";
 
 function createTaildropFixture(origin: string, initialState: InboxState = "initial") {
   const token = randomBytes(24).toString("hex");
@@ -44,6 +46,15 @@ function createTaildropFixture(origin: string, initialState: InboxState = "initi
   const endpointTag = "fixture-taildrop";
   const name = "fixture.txt";
   const otherName = "other.txt";
+  const receiving = {
+    name: "incoming-photo.jpg", size: 500n, receivedBytes: 5n,
+    senderID: `${privateMarker}-receiving-id`, senderName: "Photo sender",
+  };
+  const adjacent = {
+    name: "incoming-notes.txt", size: -1n, receivedBytes: 12n,
+    senderID: `${privateMarker}-notes-id`, senderName: "Notes sender",
+  };
+  const replacementSenderID = `${privateMarker}-replacement-id`;
   const overLimitSize = 8n * 1024n * 1024n + 1n;
   const payload = Buffer.from("Only synthetic Taildrop bytes.\n");
   const empty = frame(new Uint8Array());
@@ -68,12 +79,15 @@ function createTaildropFixture(origin: string, initialState: InboxState = "initi
   const inboxRequests: string[] = [];
   const downloads: { endpointTag: string; name: string }[] = [];
   const deletions: { endpointTag: string; name: string }[] = [];
+  const receivingCancellations: { endpointTag: string; senderID: string; name: string }[] = [];
   const unexpectedTaildropRpcs: string[] = [];
   let inbox: ServerResponse | undefined;
   let pendingDelete: ServerResponse | undefined;
+  let pendingReceivingCancellation: ServerResponse | undefined;
   let inboxState = initialState;
   let inboxCanceled = false;
   let downloadCanceled = false;
+  let abandonedReceivingCancellations = 0;
   let fixtureFailed = false;
   const publishInbox = (state: InboxState) => {
     const stream = inbox;
@@ -99,16 +113,22 @@ function createTaildropFixture(origin: string, initialState: InboxState = "initi
         { name: "résumé.txt", size: 2n, modifiedAt: 1_700_000_004n },
         { name: "résumé.txt".normalize("NFD"), size: 2n, modifiedAt: 1_700_000_004n },
       ],
-      receiving: [{
-        name: `${privateMarker}-receiving-file`, size: 500n, receivedBytes: 5n,
-        senderID: `${privateMarker}-receiving-id`, senderName: `${privateMarker}-receiving-sender`,
-      }],
+      receiving: [
+        ...(state === "receiving-canceled" ? [] : [state === "receiving-replaced"
+          ? { ...receiving, senderID: replacementSenderID } : receiving]),
+        adjacent,
+      ],
     });
   };
   const acknowledgeDelete = () => {
     if (!pendingDelete) throw new Error("Expected a pending test deletion.");
     pendingDelete.end(Buffer.concat([empty, ok]));
     pendingDelete = undefined;
+  };
+  const acknowledgeReceivingCancellation = () => {
+    if (!pendingReceivingCancellation) throw new Error("Expected a pending test cancellation.");
+    pendingReceivingCancellation.end(Buffer.concat([empty, ok]));
+    pendingReceivingCancellation = undefined;
   };
 
   const respond = async (request: IncomingMessage, response: ServerResponse) => {
@@ -152,6 +172,17 @@ function createTaildropFixture(origin: string, initialState: InboxState = "initi
       pendingDelete = response;
       return;
     }
+    if (method === "CancelTaildropReceiving") {
+      const body = fromBinary(CancelTaildropReceivingRequestSchema, await readRequest(request));
+      receivingCancellations.push({ endpointTag: body.endpointTag, senderID: body.senderID, name: body.name });
+      pendingReceivingCancellation = response;
+      response.once("close", () => {
+        if (!response.writableFinished) abandonedReceivingCancellations++;
+        if (pendingReceivingCancellation === response) pendingReceivingCancellation = undefined;
+      });
+      response.flushHeaders();
+      return;
+    }
     if (method.includes("Taildrop")) unexpectedTaildropRpcs.push(method);
     request.resume();
     const stream = streams.get(method);
@@ -173,8 +204,10 @@ function createTaildropFixture(origin: string, initialState: InboxState = "initi
     });
   });
   return {
-    server, token, privateMarker, endpointTag, name, otherName, overLimitSize, payload,
+    server, token, privateMarker, endpointTag, name, otherName, overLimitSize, payload, receiving, adjacent, replacementSenderID,
     inboxRequests, downloads, deletions, unexpectedTaildropRpcs, publishInbox, acknowledgeDelete,
+    receivingCancellations, acknowledgeReceivingCancellation,
+    abandonedReceivingCancellations: () => abandonedReceivingCancellations,
     inboxCanceled: () => inboxCanceled, downloadCanceled: () => downloadCanceled, failed: () => fixtureFailed,
   };
 }
@@ -204,6 +237,13 @@ function closeFixture(fixture: ReturnType<typeof createTaildropFixture>) {
   });
 }
 
+async function expectPrivateFieldsHidden(page: Page, fixture: ReturnType<typeof createTaildropFixture>) {
+  expect(await page.evaluate(([marker, secret]) => {
+    const publicState = [document.body.innerHTML, location.href, JSON.stringify(localStorage), JSON.stringify(sessionStorage)];
+    return publicState.some((text) => text.includes(marker) || text.includes(secret));
+  }, [fixture.privateMarker, fixture.token])).toBe(false);
+}
+
 test("downloads a completed Taildrop file and waits for a current inbox to confirm deletion", async ({ page, baseURL, isMobile }) => {
   if (!baseURL) throw new Error("The Playwright app URL is required.");
   if (isMobile) await page.setViewportSize({ width: 320, height: 740 });
@@ -219,10 +259,7 @@ test("downloads a completed Taildrop file and waits for a current inbox to confi
     await expect(page.getByRole("listitem").filter({ hasText: "résumé.txt" })).toHaveCount(0);
     await expect(page.getByRole("listitem").filter({ hasText: "résumé.txt".normalize("NFD") })).toHaveCount(0);
     expect(fixture.inboxRequests).toEqual([""]);
-    expect(await page.evaluate(([marker, secret]) => {
-      const publicState = [document.body.innerHTML, location.href, JSON.stringify(localStorage), JSON.stringify(sessionStorage)];
-      return publicState.some((text) => text.includes(marker) || text.includes(secret));
-    }, [fixture.privateMarker, fixture.token])).toBe(false);
+    await expectPrivateFieldsHidden(page, fixture);
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 
     let downloadEvents = 0;
@@ -306,6 +343,123 @@ test("distinguishes an empty Taildrop inbox and never saves an over-limit or inc
     await expect(page.getByRole("button", { name: "Save file", exact: true })).toHaveCount(0);
     expect(downloadEvents).toBe(0);
     expect(fixture.downloads).toEqual([{ endpointTag: fixture.endpointTag, name: fixture.name }]);
+    expect(fixture.failed()).toBe(false);
+  } finally {
+    await closeFixture(fixture);
+  }
+});
+
+test("cancels the confirmed incoming transfer and waits for its subscribed inbox update", async ({ page, baseURL, isMobile }) => {
+  if (!baseURL) throw new Error("The Playwright app URL is required.");
+  if (isMobile) await page.setViewportSize({ width: 320, height: 740 });
+  const fixture = createTaildropFixture(new URL(baseURL).origin);
+  try {
+    await openTaildrop(page, fixture);
+    const receiving = page.getByRole("region", { name: "Receiving files", exact: true });
+    const row = receiving.getByRole("listitem").filter({ hasText: fixture.receiving.name });
+    const adjacent = receiving.getByRole("listitem").filter({ hasText: fixture.adjacent.name });
+    const completed = page.getByRole("listitem").filter({ hasText: fixture.name });
+    const cancel = row.getByRole("button", { name: "Cancel receiving", exact: true });
+    const dialog = page.getByRole("dialog", { name: "Cancel incoming transfer?", exact: true });
+    const dismiss = dialog.getByRole("button", { name: "Cancel", exact: true });
+    const confirm = dialog.getByRole("button", { name: "Cancel receiving", exact: true });
+    const waiting = receiving.getByRole("status").filter({ hasText: "Waiting for the core to update Receiving files…" });
+    const absent = receiving.getByRole("status").filter({ hasText: "The transfer is no longer listed under Receiving files." });
+
+    await expect(row.getByText(fixture.receiving.senderName, { exact: true })).toBeVisible();
+    await expect(row.getByText("5 of 500 bytes", { exact: true })).toBeVisible();
+    await expect(adjacent.getByText(fixture.adjacent.senderName, { exact: true })).toBeVisible();
+    await expect(adjacent.getByText("12 bytes · total size unknown", { exact: true })).toBeVisible();
+    await expect(completed).toBeVisible();
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+
+    await cancel.click();
+    await expect(dismiss).toBeFocused();
+    await expect(dialog.getByText(fixture.receiving.name, { exact: true })).toBeVisible();
+    await expect(dialog.getByText(fixture.adjacent.name, { exact: true })).toHaveCount(0);
+    await expectPrivateFieldsHidden(page, fixture);
+    await dismiss.click();
+    await expect(dialog).toBeHidden();
+    await expect(cancel).toBeFocused();
+    expect(fixture.receivingCancellations).toEqual([]);
+
+    await cancel.click();
+    const acknowledgment = page.waitForResponse((response) => response.url().endsWith("/CancelTaildropReceiving"));
+    await confirm.click();
+    await expect.poll(() => fixture.receivingCancellations).toEqual([
+      { endpointTag: fixture.endpointTag, senderID: fixture.receiving.senderID, name: fixture.receiving.name },
+    ]);
+    await expect(waiting).toBeVisible();
+    await expect(row).toBeVisible();
+
+    fixture.acknowledgeReceivingCancellation();
+    expect(await (await acknowledgment).finished()).toBeNull();
+    await expect(waiting).toBeVisible();
+    await expect(absent).toHaveCount(0);
+    await expect(row).toBeVisible();
+    await expect(cancel).toBeDisabled();
+    await expect(adjacent).toBeVisible();
+    await expect(completed).toBeVisible();
+
+    fixture.publishInbox("receiving-canceled");
+    await expect(row).toHaveCount(0);
+    await expect(absent).toBeVisible();
+    await expect(adjacent.getByRole("button", { name: "Cancel receiving", exact: true })).toBeEnabled();
+    await expect(completed.getByRole("button", { name: "Download", exact: true })).toBeEnabled();
+    await expect(page.getByRole("listitem").filter({ hasText: fixture.otherName })).toBeVisible();
+    await expectPrivateFieldsHidden(page, fixture);
+    expect(fixture.inboxRequests).toEqual([""]);
+    expect(fixture.receivingCancellations).toHaveLength(1);
+    expect(fixture.deletions).toEqual([]);
+    expect(fixture.downloads).toEqual([]);
+    expect(fixture.unexpectedTaildropRpcs).toEqual([]);
+    expect(fixture.failed()).toBe(false);
+  } finally {
+    await closeFixture(fixture);
+  }
+});
+
+test("discards stale incoming confirmations and aborts a cancellation on a rapid route return", async ({ page, baseURL, isMobile }) => {
+  if (!baseURL) throw new Error("The Playwright app URL is required.");
+  if (isMobile) await page.setViewportSize({ width: 320, height: 740 });
+  const fixture = createTaildropFixture(new URL(baseURL).origin);
+  try {
+    await openTaildrop(page, fixture);
+    const receiving = page.getByRole("region", { name: "Receiving files", exact: true });
+    const row = receiving.getByRole("listitem").filter({ hasText: fixture.receiving.name });
+    const cancel = row.getByRole("button", { name: "Cancel receiving", exact: true });
+    const dialog = page.getByRole("dialog", { name: "Cancel incoming transfer?", exact: true });
+    const confirm = dialog.getByRole("button", { name: "Cancel receiving", exact: true });
+
+    await cancel.click();
+    await expect(confirm).toBeEnabled();
+    fixture.publishInbox("receiving-replaced");
+    await expect(dialog).toBeHidden();
+    await expect(receiving.getByRole("status")).toHaveText("The incoming transfer changed. Check Receiving files.");
+    await expect(row).toBeVisible();
+    expect(fixture.receivingCancellations).toEqual([]);
+
+    await cancel.click();
+    await confirm.click();
+    await expect.poll(() => fixture.receivingCancellations).toEqual([
+      { endpointTag: fixture.endpointTag, senderID: fixture.replacementSenderID, name: fixture.receiving.name },
+    ]);
+    const status = receiving.getByRole("status");
+    await expect(status).toHaveText("Waiting for the core to update Receiving files…");
+    expect(fixture.abandonedReceivingCancellations()).toBe(0);
+    await page.evaluate(() => {
+      location.hash = "#/settings";
+      location.hash = "#/settings/taildrop";
+    });
+    await expect.poll(fixture.abandonedReceivingCancellations, { timeout: 3000 }).toBe(1);
+    await expect(status).toHaveText("");
+    await expect(page.getByRole("heading", { name: "Taildrop inbox", exact: true, level: 1 })).toBeFocused();
+    await expect(cancel).toBeEnabled();
+    await expect(receiving.getByText(fixture.adjacent.name, { exact: true })).toBeVisible();
+    expect(fixture.inboxRequests).toEqual([""]);
+    expect(fixture.inboxCanceled()).toBe(false);
+    expect(fixture.receivingCancellations).toHaveLength(1);
+    expect(fixture.unexpectedTaildropRpcs).toEqual([]);
     expect(fixture.failed()).toBe(false);
   } finally {
     await closeFixture(fixture);
