@@ -1516,6 +1516,9 @@ h3 {
   .proxy-items:not(.proxy-cards) .proxy-row {
     min-height: 40px;
   }
+  .proxy-items:not(.proxy-cards) .proxy-identity > div {
+    line-height: 1.3;
+  }
   .log-console {
     height: 58dvh;
   }
