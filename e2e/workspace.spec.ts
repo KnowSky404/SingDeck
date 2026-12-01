@@ -652,7 +652,7 @@ test("group cards and node cards are independent and settings stay read-only", a
   await expect(
     page.getByRole("combobox", { name: "Active instance", exact: true }),
   ).toHaveCount(0);
-  await expect(page.locator(".page-heading")).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Overview", level: 1, exact: true })).toBeVisible();
   if (info.project.name === "desktop") {
     await page
       .getByRole("link", { name: "Overview", exact: true })
