@@ -1051,11 +1051,18 @@ test("language and theme controls work without replacing the session and persist
     await collapse.click();
     await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
   }
-  for (const name of ["出站", "连接", "日志", "设置", "概览"]) {
+  for (const [name, hasPageActions] of [
+    ["出站", true],
+    ["连接", false],
+    ["日志", true],
+    ["设置", false],
+    ["概览", true],
+  ] as const) {
     await navigate(page, name);
-    await expect(page.getByRole("heading", { name, exact: true })).toHaveClass(
-      "sr-only",
-    );
+    const heading = page.getByRole("heading", { name, level: 1, exact: true });
+    await expect(heading).toBeVisible();
+    if (hasPageActions) await expect(heading).not.toHaveClass("sr-only");
+    else await expect(heading).toHaveClass("sr-only");
   }
   await page.getByRole("button", { name: "当前连接", exact: true }).click();
   await expect(page.getByRole("menu")).toContainText("演示实例");

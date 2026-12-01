@@ -1,5 +1,5 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import { Copy, Download, Pause, Play, Search, Trash2 } from "lucide-react";
+import { Copy, Download, Eraser, Pause, Play, Search, Trash2 } from "lucide-react";
 import { useWorkspace } from "@/app/context";
 import { hasCurrentLogs, LOG_LIMIT, type LogEntry } from "@/api/state";
 import {
@@ -208,6 +208,7 @@ export default function Logs({ sourceAddress, onClearSourceSearch }: {
       )}
       <Panel
         title={t("Runtime stream")}
+        className="log-stream-panel"
         description={t(
           "Core output level: {level} · View filter is independent · Local receipt times",
           {
@@ -218,7 +219,7 @@ export default function Logs({ sourceAddress, onClearSourceSearch }: {
           },
         )}
         action={
-          <div className="button-row">
+          <div className="flex flex-wrap items-center justify-end gap-1 sm:gap-2">
             <Button
               variant="ghost"
               size="icon-sm"
@@ -256,8 +257,15 @@ export default function Logs({ sourceAddress, onClearSourceSearch }: {
               }}
             >
               <DialogTrigger asChild>
-                <Button variant="outline" size="sm" disabled={!canClearCore}>
-                  {t("Clear core buffer")}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  aria-label={t("Clear core buffer")}
+                  title={t("Clear core buffer")}
+                  disabled={!canClearCore}
+                >
+                  <Eraser aria-hidden="true" />
+                  <span className="hidden sm:inline">{t("Clear core buffer")}</span>
                 </Button>
               </DialogTrigger>
               <DialogContent

@@ -1051,6 +1051,12 @@ h3 {
   color: var(--muted-foreground);
   text-align: center;
 }
+.log-stream-panel [data-slot="card-description"] {
+  grid-column: 1 / -1;
+}
+.log-stream-panel [data-slot="card-action"] {
+  grid-row: 1;
+}
 .log-console {
   height: min(60dvh, 620px);
   min-height: 280px;
