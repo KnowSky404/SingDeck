@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowUp } from "lucide-react";
+import { ArrowDown, ArrowUp, LayoutDashboard } from "lucide-react";
 import { useWorkspace } from "@/app/context";
 import { Button } from "@/components/ui/button";
 import {
@@ -114,7 +114,10 @@ export function OverviewCustomization({ layout, onChange }: {
       setAnnouncement("");
     }}>
       <DialogTrigger asChild>
-        <Button type="button" variant="outline">{t("Customize Overview")}</Button>
+        <Button type="button" variant="outline" className="text-xs sm:text-sm">
+          <LayoutDashboard data-icon="inline-start" aria-hidden="true" />
+          {t("Customize Overview")}
+        </Button>
       </DialogTrigger>
       <DialogContent
         closeLabel={t("Close")}

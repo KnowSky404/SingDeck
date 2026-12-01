@@ -203,7 +203,7 @@ export function OutboundInventory({ reportedTag, onShowAll }: {
 
   const content = (
     <>
-      {!focused && <div className="toolbar proxy-toolbar">
+      {!focused && <div className="toolbar proxy-toolbar inventory-toolbar">
         <div className="search-field">
           <Search aria-hidden="true" />
           <Input
@@ -245,20 +245,20 @@ export function OutboundInventory({ reportedTag, onShowAll }: {
             { value: "recent", label: t("Most recently tested") },
           ]}
         />
-        <ToggleGroup
-          type="single"
-          aria-label={t("Outbound layout")}
-          value={view}
-          onValueChange={(value) => value && setView(value)}
-        >
-          <ToggleGroupItem value="list" aria-label={t("List view")}>
-            <List aria-hidden="true" />
-          </ToggleGroupItem>
-          <ToggleGroupItem value="cards" aria-label={t("Compact cards")}>
-            <LayoutGrid aria-hidden="true" />
-          </ToggleGroupItem>
-        </ToggleGroup>
         <div className="button-row toolbar-actions">
+          <ToggleGroup
+            type="single"
+            aria-label={t("Outbound layout")}
+            value={view}
+            onValueChange={(value) => value && setView(value)}
+          >
+            <ToggleGroupItem value="list" aria-label={t("List view")}>
+              <List aria-hidden="true" />
+            </ToggleGroupItem>
+            <ToggleGroupItem value="cards" aria-label={t("Compact cards")}>
+              <LayoutGrid aria-hidden="true" />
+            </ToggleGroupItem>
+          </ToggleGroup>
           {snapshot.testingLatencies ? (
             <Button
               variant="outline"

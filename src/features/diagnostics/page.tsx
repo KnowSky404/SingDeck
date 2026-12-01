@@ -64,20 +64,25 @@ export default function Diagnostics({ routeKind }: { routeKind: DiagnosticName }
   if (selection.routeKind !== routeKind) setSelection({ routeKind, kind });
   return (
     <div className="grid gap-4">
-      <PageHeading title="Diagnostics" />
-      <ToggleGroup
-        aria-label={t("Diagnostic tool")}
-        type="single"
-        variant="outline"
-        spacing={0}
-        value={kind}
-        onValueChange={(value) => {
-          if (value === "networkQuality" || value === "stun") setSelection({ routeKind, kind: value });
-        }}
-      >
-        <ToggleGroupItem value="networkQuality">{t(diagnosticTitles.networkQuality)}</ToggleGroupItem>
-        <ToggleGroupItem value="stun">{t(diagnosticTitles.stun)}</ToggleGroupItem>
-      </ToggleGroup>
+      <PageHeading
+        title="Diagnostics"
+        action={
+          <ToggleGroup
+            aria-label={t("Diagnostic tool")}
+            type="single"
+            variant="outline"
+            spacing={0}
+            size="sm"
+            value={kind}
+            onValueChange={(value) => {
+              if (value === "networkQuality" || value === "stun") setSelection({ routeKind, kind: value });
+            }}
+          >
+            <ToggleGroupItem value="networkQuality">{t(diagnosticTitles.networkQuality)}</ToggleGroupItem>
+            <ToggleGroupItem value="stun">{t(diagnosticTitles.stun)}</ToggleGroupItem>
+          </ToggleGroup>
+        }
+      />
       <DiagnosticTool
         key={kind}
         kind={kind}

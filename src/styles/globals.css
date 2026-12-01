@@ -453,8 +453,8 @@ main:focus {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 20px;
-  padding-bottom: 4px;
+  gap: 8px 16px;
+  flex-wrap: wrap;
 }
 h1 {
   font-size: clamp(26px, 2.5vw, 32px);
@@ -463,10 +463,10 @@ h1 {
   line-height: 1.2;
   margin: 0 0 6px;
 }
-.page-heading p {
-  color: var(--muted-foreground);
+.page-heading h1 {
   margin: 0;
-  font-size: 14px;
+  font-size: clamp(22px, 3vw, 26px);
+  letter-spacing: -0.035em;
 }
 h3 {
   font-weight: 650;
@@ -1364,24 +1364,14 @@ h3 {
   }
   .page-heading {
     gap: 8px;
-    align-items: center;
-  }
-  .page-heading p {
-    font-size: 12px;
-  }
-  .page-heading h1 {
-    font-size: 26px;
   }
   .live-label {
     font-size: 10px;
     gap: 5px;
   }
-  .page-heading > button {
-    font-size: 10px;
-    height: auto;
+  .page-heading [data-slot="button"],
+  .page-heading [data-slot="toggle-group-item"] {
     min-height: 36px;
-    max-width: 130px;
-    white-space: normal;
   }
   .metrics-grid {
     gap: 10px;
@@ -1844,9 +1834,15 @@ h3 {
   overflow-wrap: anywhere;
 }
 @media (max-width: 600px) {
+  .toolbar.proxy-toolbar {
+    gap: 8px;
+  }
   .proxy-toolbar .search-field {
     flex-basis: 50%;
     min-width: 0;
+  }
+  .proxy-layout-controls {
+    gap: 4px;
   }
   .proxy-layout-controls .layout-control {
     gap: 4px;
@@ -1879,6 +1875,32 @@ h3 {
   .workspace > main {
     padding-top: 16px;
     gap: 14px;
+  }
+}
+@media (max-width: 400px) {
+  .inventory-toolbar .search-field {
+    flex-basis: 100%;
+  }
+}
+@media (max-width: 380px) {
+  .page-heading h1 {
+    font-size: 20px;
+  }
+  .page-heading [data-slot="toggle-group-item"] {
+    padding-inline: 6px;
+    font-size: 12px;
+  }
+}
+@media (320px <= width <= 380px) {
+  .page-heading:has(> [data-slot="toggle-group"]) {
+    flex-wrap: nowrap;
+  }
+  .page-heading > [data-slot="toggle-group"] {
+    min-width: 0;
+  }
+  .page-heading [data-slot="toggle-group-item"] {
+    flex-shrink: 1;
+    white-space: normal;
   }
 }
 @media (max-width: 460px) {
