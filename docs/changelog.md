@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.11.1
+
+- Place Customize Overview, the Outbounds view switch, and the Diagnostics tool switch beside their page titles.
+- Group Outbounds filtering, sorting, layout, and batch testing controls on narrow screens.
+- Keep playback controls beside the Logs title and fit log actions beside the Runtime stream title on mobile.
+
 ## 0.11.0
 
 - View the current workspace and sample up to two explicitly selected saved inactive instances from Instances. The inactive readings stay in the current visit.
