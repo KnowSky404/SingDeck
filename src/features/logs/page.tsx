@@ -118,7 +118,35 @@ export default function Logs({ sourceAddress, onClearSourceSearch }: {
   }
   return (
     <>
-      <PageHeading title={t("Logs")} />
+      <PageHeading
+        title="Logs"
+        action={
+          <div className="button-row">
+            <Button
+              variant="outline"
+              onClick={() => {
+                setPaused(paused ? null : logs);
+                setLogPage(0);
+              }}
+            >
+              {paused ? (
+                <Play data-icon="inline-start" />
+              ) : (
+                <Pause data-icon="inline-start" />
+              )}
+              {t(paused ? "Resume" : "Pause")}
+            </Button>
+            <Field orientation="horizontal" className="w-auto">
+              <Switch
+                id="auto-scroll"
+                checked={autoScroll}
+                onCheckedChange={setAutoScroll}
+              />
+              <FieldLabel htmlFor="auto-scroll">{t("Auto scroll")}</FieldLabel>
+            </Field>
+          </div>
+        }
+      />
       <div className="toolbar">
         <div className="search-field">
           <Search />
@@ -165,30 +193,6 @@ export default function Logs({ sourceAddress, onClearSourceSearch }: {
             { value: "other", label: t("Other") },
           ]}
         />
-        <div className="button-row toolbar-actions">
-          <Button
-            variant="outline"
-            onClick={() => {
-              setPaused(paused ? null : logs);
-              setLogPage(0);
-            }}
-          >
-            {paused ? (
-              <Play data-icon="inline-start" />
-            ) : (
-              <Pause data-icon="inline-start" />
-            )}
-            {t(paused ? "Resume" : "Pause")}
-          </Button>
-          <Field orientation="horizontal">
-            <Switch
-              id="auto-scroll"
-              checked={autoScroll}
-              onCheckedChange={setAutoScroll}
-            />
-            <FieldLabel htmlFor="auto-scroll">{t("Auto scroll")}</FieldLabel>
-          </Field>
-        </div>
       </div>
       {sourceAddress && (
         <p role="status" className="text-sm text-muted-foreground">

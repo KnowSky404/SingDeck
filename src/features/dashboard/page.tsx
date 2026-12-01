@@ -89,10 +89,10 @@ export default function Dashboard() {
     : "Unavailable";
   return (
     <>
-      <PageHeading title={t("Overview")} />
-      <div className="flex justify-end">
-        <OverviewCustomization layout={overviewLayout} onChange={setOverviewLayout} />
-      </div>
+      <PageHeading
+        title="Overview"
+        action={<OverviewCustomization layout={overviewLayout} onChange={setOverviewLayout} />}
+      />
       {stale && !snapshot.streamErrors.status && (
         <Notice title="Runtime data is stale">
           Retained data may be stale.

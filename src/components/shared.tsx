@@ -29,9 +29,15 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useWorkspace } from "@/app/context";
 import type { Channel } from "@/api/state";
 
-export function PageHeading({ title }: { title: string }) {
+export function PageHeading({ title, action }: { title: string; action?: ReactNode }) {
   const { t } = useWorkspace();
-  return <h1 className="sr-only">{t(title)}</h1>;
+  if (!action) return <h1 className="sr-only">{t(title)}</h1>;
+  return (
+    <div className="page-heading">
+      <h1>{t(title)}</h1>
+      {action}
+    </div>
+  );
 }
 export function Panel({
   title,

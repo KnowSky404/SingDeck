@@ -348,20 +348,26 @@ export default function Outbounds({
   const testing = Boolean(snapshot.testingLatencies);
   return (
     <>
-      <PageHeading title="Outbounds" />
-      <ToggleGroup
-        type="single"
-        variant="outline"
-        aria-label={t("Outbound view")}
-        className="proxy-toolbar"
-        value={showInventory ? "inventory" : "groups"}
-        onValueChange={(value) => {
-          if (value) onInventoryChange(value === "inventory");
-        }}
-      >
-        <ToggleGroupItem value="groups">{t("Groups")}</ToggleGroupItem>
-        <ToggleGroupItem value="inventory">{t("All outbounds")}</ToggleGroupItem>
-      </ToggleGroup>
+      <PageHeading
+        title="Outbounds"
+        action={
+          <ToggleGroup
+            type="single"
+            variant="outline"
+            spacing={0}
+            size="sm"
+            aria-label={t("Outbound view")}
+            className="proxy-toolbar"
+            value={showInventory ? "inventory" : "groups"}
+            onValueChange={(value) => {
+              if (value) onInventoryChange(value === "inventory");
+            }}
+          >
+            <ToggleGroupItem value="groups">{t("Groups")}</ToggleGroupItem>
+            <ToggleGroupItem value="inventory">{t("All outbounds")}</ToggleGroupItem>
+          </ToggleGroup>
+        }
+      />
       {probe.status === "unsupported" && (
         <Notice title={t("Latency testing unavailable")}>{probe.error}</Notice>
       )}
@@ -483,6 +489,7 @@ const OutboundGroups = memo(function OutboundGroups({
             <span>{t("Groups")}</span>
             <ToggleGroup
               type="single"
+              spacing={0}
               value={groupView}
               onValueChange={(v) => v && setGroupView(v)}
               aria-label={t("Group layout")}
@@ -499,6 +506,7 @@ const OutboundGroups = memo(function OutboundGroups({
             <span>{t("Nodes")}</span>
             <ToggleGroup
               type="single"
+              spacing={0}
               value={view}
               onValueChange={(v) => v && setView(v)}
               aria-label={t("Node layout")}
