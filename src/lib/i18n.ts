@@ -69,6 +69,8 @@ const zh: Record<string, string> = {
     "已停止排队的测试。核心可能继续完成已发送的探测。",
   "Latency testing unavailable": "延迟测试不可用",
   "Latency test status": "延迟测试状态",
+  "Running latency tests…": "正在批量测试延迟…",
+  "Testing latency for {name}…": "正在测试 {name} 的延迟…",
   "Outbound inventory unavailable": "出站清单不可用",
   "Fresh latency observed for {name}.": "已收到 {name} 的新延迟结果。",
   "Test requested for {name}. Waiting for new latency history.":

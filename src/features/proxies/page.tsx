@@ -8,7 +8,6 @@ import {
   LayoutGrid,
   List,
   Search,
-  Zap,
   X,
   LockKeyhole,
   LoaderCircle,
@@ -34,6 +33,7 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { latency, latencyTestWaves, latencyTone } from "./latency";
+import { LatencyTestButton } from "./latency-test-button";
 import { OutboundDetails } from "./outbound-details";
 import { OutboundInventory } from "./inventory";
 
@@ -157,16 +157,14 @@ function ProxyGroup({
           </CardTitle>
           {expanded && (
             <CardAction>
-              <Button
-                variant="ghost"
+              <LatencyTestButton
                 size="icon"
                 title={t("Test group")}
                 aria-label={t("Test {name}", { name: group.tag })}
-                disabled={testingDisabled || testingManualLatencies?.has(group.tag)}
+                busy={testingManualLatencies?.has(group.tag)}
+                disabled={testingDisabled}
                 onClick={() => test(group.tag)}
-              >
-                {testing.pending ? <LoaderCircle className="spin" /> : <Zap />}
-              </Button>
+              />
             </CardAction>
           )}
         </CardHeader>
@@ -293,19 +291,16 @@ function ProxyGroup({
                           session={session}
                           t={t}
                         />
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
+                        <LatencyTestButton
                           className="proxy-test"
                           aria-label={t("Test {name} in {group}", {
                             name: item.tag,
                             group: group.tag,
                           })}
-                          disabled={testingDisabled || testingManualLatencies?.has(item.tag)}
+                          busy={testingManualLatencies?.has(item.tag)}
+                          disabled={testingDisabled}
                           onClick={() => test(item.tag)}
-                        >
-                          <Zap />
-                        </Button>
+                        />
                       </div>
                     </div>
                   </div>
@@ -374,11 +369,13 @@ export default function Outbounds({
       {snapshot.latencyTestError && (
         <Notice title="Latency test status">{snapshot.latencyTestError}</Notice>
       )}
-      {snapshot.stoppingLatencyTests && (
-        <p role="status" className="text-sm text-muted-foreground">
-          {t("Queued tests stopped. The core may finish probes already sent.")}
-        </p>
-      )}
+      <p role="status" className={testing ? "text-sm text-muted-foreground" : "sr-only"}>
+        {testing
+          ? t(snapshot.stoppingLatencyTests
+            ? "Queued tests stopped. The core may finish probes already sent."
+            : "Running latency tests…")
+          : !showInventory && snapshot.testingManualLatencies && t("Testing…")}
+      </p>
       {showInventory
         ? <OutboundInventory reportedTag={reportedTag} onShowAll={onShowAll} />
         : <OutboundGroups
@@ -521,11 +518,11 @@ const OutboundGroups = memo(function OutboundGroups({
           </div>
         </div>
         <div className="button-row toolbar-actions">
-          <Button
+          <LatencyTestButton
             variant="outline"
             size="icon"
             aria-label={testAllLabel}
-            aria-busy={testingGroups}
+            busy={testingGroups}
             title={testAllLabel}
             disabled={
               !canTestLatency ||
@@ -537,13 +534,7 @@ const OutboundGroups = memo(function OutboundGroups({
                 .testLatencies(latencyTestWaves(groupsByTag), groups)
                 .catch(() => undefined)
             }
-          >
-            {testingGroups ? (
-              <LoaderCircle aria-hidden="true" className="spin" />
-            ) : (
-              <Zap aria-hidden="true" />
-            )}
-          </Button>
+          />
           {testing && (
             <Button
               variant="outline"

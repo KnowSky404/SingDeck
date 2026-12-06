@@ -19,6 +19,7 @@ import {
   testedAt,
 } from "./latency";
 import { OutboundDetails } from "./outbound-details";
+import { LatencyTestButton } from "./latency-test-button";
 
 const pageSize = 60;
 const recentForMs = 5 * 60 * 1000;
@@ -162,7 +163,6 @@ export function OutboundInventory({ reportedTag, onShowAll }: {
     if (pathChanged) setSent({ ...tracked, history: undefined, confirmed: false });
     else if (!tracked.confirmed && resultObserved) setSent({ ...tracked, confirmed: true });
   }
-  const currentSent = tracked?.acknowledged ? tracked.item : undefined;
   const capability = snapshot.capabilities.outboundInventory;
 
   async function test(item: GroupItem) {
@@ -286,15 +286,17 @@ export function OutboundInventory({ reportedTag, onShowAll }: {
         </div>
       </div>}
       {action.error && <Notice title="Test failed">{session.redactText(action.error)}</Notice>}
-      {currentSent && (
+      {tracked && (
         <p role="status" className="text-sm text-muted-foreground">
           {t(
-            resultObserved
-              ? "Fresh latency observed for {name}."
-              : original && snapshot.testingManualLatencies?.has(currentSent.tag)
-                ? "Test requested for {name}. Waiting for new latency history."
-                : "Test requested for {name}. A new result could not be confirmed.",
-            { name: session.redactText(currentSent.tag) },
+            !tracked.acknowledged
+              ? "Testing latency for {name}…"
+              : resultObserved
+                ? "Fresh latency observed for {name}."
+                : original && snapshot.testingManualLatencies?.has(tracked.item.tag)
+                  ? "Test requested for {name}. Waiting for new latency history."
+                  : "Test requested for {name}. A new result could not be confirmed.",
+            { name: session.redactText(tracked.item.tag) },
           )}
         </p>
       )}
@@ -362,15 +364,12 @@ export function OutboundInventory({ reportedTag, onShowAll }: {
                         session={session}
                         t={t}
                       />
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
+                      <LatencyTestButton
                         aria-label={t("Test {name}", { name: displayedTag })}
+                        busy={!duplicate && snapshot.testingManualLatencies?.has(item.tag)}
                         disabled={!canTest || testing || duplicate || (!!isGroup && !groupsReady)}
                         onClick={() => void test(item)}
-                      >
-                        <Zap aria-hidden="true" />
-                      </Button>
+                      />
                     </div>
                   </li>
                 );
