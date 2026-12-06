@@ -1,5 +1,76 @@
 import { expect, test } from "@playwright/test";
 
+test("latency tests show progress on the requested control and clear it after completion", async ({ page }) => {
+  await page.route((url) => url.pathname === "/src/mocks/client.ts", async (route) => {
+    const source = await (await route.fetch()).text();
+    const anchor = "async uRLTest(request, opts) {";
+    expect(source.split(anchor)).toHaveLength(2);
+    await route.fulfill({
+      contentType: "application/javascript",
+      body: source.replace(anchor, `${anchor}
+        const rejected = await new Promise((resolve) => {
+          window.addEventListener("finish-latency-test", (event) => resolve(event.detail), { once: true });
+        });
+        if (rejected) throw new ConnectError("Simulated denial", Code.PermissionDenied);
+      `),
+    });
+  });
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto("/");
+  await page.getByRole("button", { name: "Explore demo", exact: true }).click();
+  await page.getByRole("link", { name: "Outbounds", exact: true }).first().click();
+  await expect(page).toHaveTitle("SingDeck · Network workspace");
+  await expect(page).toHaveURL(/#\/proxies$/);
+  await page.getByRole("button", { name: "Expand Primary route", exact: true }).click();
+
+  const finish = (reject = false) => page.evaluate((detail) => {
+    window.dispatchEvent(new CustomEvent("finish-latency-test", { detail }));
+  }, reject);
+  const member = page.getByRole("button", { name: "Test Direct in Primary route", exact: true });
+  const group = page.getByRole("button", { name: "Test Primary route", exact: true });
+  await member.click();
+  await expect(member).toHaveAttribute("aria-busy", "true");
+  await expect(member).toBeDisabled();
+  await expect(member.locator(".lucide-loader-circle")).toBeVisible();
+  const spinner = member.locator("span:has(.lucide-loader-circle)");
+  await expect(spinner).toHaveCSS("animation-name", "spin");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(spinner).toHaveCSS("animation-name", "none");
+  await expect(group.locator(".lucide-zap")).toBeVisible();
+  await finish();
+  await expect(member).toBeEnabled();
+  await expect(member.locator(".lucide-zap")).toBeVisible();
+  await expect(page.locator(".proxy-row").filter({ has: member }).locator(".proxy-latency")).toHaveText("67 ms");
+
+  await group.click();
+  await expect(group).toHaveAttribute("aria-busy", "true");
+  await expect(group.locator(".lucide-loader-circle")).toBeVisible();
+  await finish();
+  await expect(group).toBeEnabled();
+
+  await page.getByRole("radio", { name: "All outbounds", exact: true }).click();
+  const inventory = page.getByRole("button", { name: "Test Independent direct", exact: true });
+  await inventory.click();
+  await expect(inventory).toHaveAttribute("aria-busy", "true");
+  await expect(inventory.locator(".lucide-loader-circle")).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Testing latency for Independent direct…" })).toBeVisible();
+  await finish(true);
+  await expect(page.getByText("Test failed", { exact: true })).toBeVisible();
+  await expect(inventory).toBeEnabled();
+  await expect(inventory.locator(".lucide-zap")).toBeVisible();
+
+  await page.getByRole("button", { name: /^Test matching nodes/ }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Running latency tests…" })).toBeVisible();
+  const stop = page.getByRole("button", { name: "Stop queued tests", exact: true });
+  await stop.click();
+  await expect(stop).toBeDisabled();
+  await expect(page.getByText("Queued tests stopped.", { exact: false })).toBeVisible();
+  await finish();
+  await expect(page.getByRole("button", { name: /^Test matching nodes/ })).toBeEnabled();
+  expect(errors).toEqual([]);
+});
+
 test("outbound inventory filters, follows nested selections and observes streamed test history", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
