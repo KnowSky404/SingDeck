@@ -16,6 +16,7 @@ const expandedIpv6Alias = /(?:^|[^a-z0-9])(?:[a-f0-9]{1,4}[-:]){7}[a-f0-9]{1,4}(
 const compressedIpv6Alias = /(?:^|[^a-z0-9])[a-f0-9]{0,4}(?:[:-][a-f0-9]{1,4}){0,6}(?:::|--)(?:[a-f0-9]{1,4}[:-]){0,6}[a-f0-9]{0,4}(?=$|[^a-z0-9])/u;
 const ipv6Hextet = /^[a-f0-9]{1,4}$/u;
 const decimalOctet = /^\d{1,3}$/u;
+const nonAscii = /\P{ASCII}/u;
 
 // Backend states recognized by sing-box v1.14.0 in experimental/locale/locale.go.
 export const tailscaleStateLabels = {
@@ -119,7 +120,7 @@ function normalizedLabel(value: string) {
   return visibleLabel(value).normalize("NFKC");
 }
 
-function* privateLabelParts(value: string) {
+function* privateLabelParts(value: string): Generator<string | { family: 4 | 6; address: string } | { exact: string }> {
   for (let depth = 0; depth <= 2; depth++) {
     const normalized = normalizedLabel(value).toLowerCase();
     if (/^(?:\d{1,3}\.){3}\d{1,3}$/u.test(normalized)) {
@@ -139,6 +140,13 @@ function* privateLabelParts(value: string) {
       return;
     }
     yield* normalized.match(/[a-z0-9-]+/gu) ?? [];
+    if (nonAscii.test(normalized)) {
+      for (const part of normalized.match(/[\p{L}\p{M}\p{N}-]+|\p{S}+/gu) ?? []) {
+        if (nonAscii.test(part)) yield part;
+      }
+    }
+    const exact = normalized.trim();
+    if (exact && !/[\p{L}\p{M}\p{N}-]/u.test(exact)) yield { exact };
     if (!normalized.includes("%")) return;
     const decoded = new URLSearchParams(`value=${normalized.replaceAll("+", "%2B").replaceAll("&", "%26")}`).get("value");
     if (decoded === null || decoded === normalized) return;
@@ -212,6 +220,7 @@ function hasIpv6Alias(words: readonly string[], knownAddresses: ReadonlySet<stri
 /** Retains private label components observed on the current connection, including omitted rows. */
 export class TailscaleTopologyPrivacy {
   private readonly parts = new Map<string, boolean>();
+  private readonly exactLabels = new Set<string>();
   private readonly ipv4Addresses = new Set<string>();
   private readonly ipv6Addresses = new Set<string>();
   private partsLength = 0;
@@ -219,6 +228,7 @@ export class TailscaleTopologyPrivacy {
 
   clear() {
     this.parts.clear();
+    this.exactLabels.clear();
     this.ipv4Addresses.clear();
     this.ipv6Addresses.clear();
     this.partsLength = 0;
@@ -232,7 +242,7 @@ export class TailscaleTopologyPrivacy {
   }
 
   private reserve(length: number) {
-    if (this.parts.size + this.ipv4Addresses.size + this.ipv6Addresses.size === privatePartLimit ||
+    if (this.parts.size + this.exactLabels.size + this.ipv4Addresses.size + this.ipv6Addresses.size === privatePartLimit ||
         this.partsLength + length > privatePartsLengthLimit) return false;
     this.partsLength += length;
     return true;
@@ -247,6 +257,13 @@ export class TailscaleTopologyPrivacy {
       if (++scanned > privateFieldLimit || value.length > privateFieldLength) return this.withhold();
       for (const part of privateLabelParts(value)) {
         if (typeof part !== "string") {
+          if ("exact" in part) {
+            if (!this.exactLabels.has(part.exact)) {
+              if (!this.reserve(part.exact.length)) return this.withhold();
+              this.exactLabels.add(part.exact);
+            }
+            continue;
+          }
           const addresses = part.family === 4 ? this.ipv4Addresses : this.ipv6Addresses;
           if (!addresses.has(part.address)) {
             if (!this.reserve(part.address.length)) return this.withhold();
@@ -254,7 +271,8 @@ export class TailscaleTopologyPrivacy {
           }
           continue;
         }
-        const substring = opaque || part.length >= 4 || part.includes("-");
+        // Scripts without spaces can include a complete identity inside a short label.
+        const substring = opaque || part.length >= 4 || part.includes("-") || nonAscii.test(part);
         const previous = this.parts.get(part);
         if (previous === true || previous === substring) continue;
         if (previous === undefined && !this.reserve(part.length)) return this.withhold();
@@ -267,7 +285,7 @@ export class TailscaleTopologyPrivacy {
   allows(label: string) {
     if (this.limited) return false;
     const normalized = normalizedLabel(label).toLowerCase();
-    if (normalized.length > endpointTagScanLimit || ipv4Alias.test(normalized) ||
+    if (normalized.length > endpointTagScanLimit || this.exactLabels.has(normalized.trim()) || ipv4Alias.test(normalized) ||
         expandedIpv6Alias.test(normalized) || compressedIpv6Alias.test(normalized) ||
         hasIpv4Alias(normalized, this.ipv4Addresses))
       return false;

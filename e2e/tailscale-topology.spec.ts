@@ -630,6 +630,40 @@ test("redacts a retained identity at the final decoded layer without losing a sa
   }
 });
 
+test("redacts an observed Unicode identity and cancels its pending mark-read", async ({ page, baseURL, isMobile }) => {
+  if (!baseURL) throw new Error("The Playwright app URL is required.");
+  if (isMobile) await page.setViewportSize({ width: 320, height: 740 });
+  const token = randomBytes(24).toString("hex");
+  const name = "研发组";
+  const safe = { endpointTag: "普通节点", backendState: "Running", canShareFiles: true, unreadFileCount: 2 };
+  const alias = { ...safe, endpointTag: `东区${name}终端` };
+  const fixture = createTopologyFixture(new URL(baseURL).origin, token, { endpoints: [alias, safe] }, true);
+  try {
+    await openSettings(page, fixture);
+    await page.getByRole("link", { name: "Tailscale endpoint status", exact: true }).press("Enter");
+    await dispatchMarkFromEnglish(page, alias.endpointTag);
+    await expect.poll(() => fixture.marks.map(({ endpointTag }) => endpointTag)).toEqual([alias.endpointTag]);
+
+    fixture.publish({ endpoints: [{ ...alias, networkName: name }, safe] });
+    await expect(page.getByRole("heading", { name: "[redacted]", exact: true })).toBeVisible();
+    await expect.poll(() => fixture.marks[0].canceled).toBe(true);
+    await expectPrivateFieldsHidden(page, [name, token]);
+
+    const mark = page.getByRole("button", { name: "Mark inbox read", exact: true });
+    await expect(mark).toHaveCount(1);
+    await dispatchMarkFromEnglish(page, safe.endpointTag);
+    await expect.poll(() => fixture.marks.map(({ endpointTag }) => endpointTag))
+      .toEqual([alias.endpointTag, safe.endpointTag]);
+    fixture.marks[1].acknowledge();
+    fixture.publish({ endpoints: [alias, { ...safe, unreadFileCount: 0 }] });
+    await expect(page.getByText("Taildrop inbox marked as read.", { exact: true })).toBeVisible();
+    await expectPrivateFieldsHidden(page, [name, token]);
+    expect(fixture.unexpectedMethods).toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("keeps the safe mark-read target alongside an official Tailscale login prompt", async ({ page, baseURL, isMobile }) => {
   if (!baseURL) throw new Error("The Playwright app URL is required.");
   if (isMobile) await page.setViewportSize({ width: 320, height: 740 });
