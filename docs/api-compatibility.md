@@ -62,6 +62,10 @@ Status rates divide the native byte deltas by the requested interval in seconds.
 
 Group `urlTestTime` is Unix **seconds**, with 0 meaning no history. Failed tests delete history, so a missing measurement can indicate an untested or failed probe. A zero delay with a valid timestamp can represent a truncated sub-millisecond result. Negative delays are invalid. Log receipt times are local.
 
+The native `URLTest` request accepts an outbound tag and acknowledges scheduling. The core tests an individual node with an HTTPS HEAD request to `https://www.gstatic.com/generate_204` over that outbound. A configured `urltest` group uses its own `url` when tested as a group. This RPC has no per-click URL, TCP-connect-only or ICMP options. [Native dispatch](https://github.com/SagerNet/sing-box/blob/v1.14.0/daemon/started_service.go#L712-L750) · [Core probe](https://github.com/SagerNet/sing-box/blob/v1.14.0/common/urltest/urltest.go)
+
+The dashboard can end a manual wait when current history advances or previously recorded history disappears. The streams have no probe IDs, so a history change can also come from an automatic or overlapping core test. An unchanged history can leave a standalone test waiting up to about 46 seconds after acknowledgment, while larger groups use a window based on member count and nesting. For a slow test, compare the `URLTest` response time with the time of the matching history change in `SubscribeGroups` or `SubscribeOutbounds`. A prompt acknowledgment followed by no new history points to the core probe or subscription, including DNS, outbound connection and TLS to the test host.
+
 Clear local logs empties the panel buffer. The separate confirmed core action calls `ClearLogs` and the panel applies the subscribed reset frame. The core RPC only clears in-memory history, and new log messages continue to arrive.
 
 The browser checks bounded log entries against the effective credential after ANSI parsing and visible whitespace handling. Overview and Logs share the projected entries. Search and plaintext copy use the checked text, which retains source labels for exact matching.

@@ -13,6 +13,7 @@ import {
   LoaderCircle,
 } from "lucide-react";
 import { useWorkspace, type Workspace } from "@/app/context";
+import { latencyProbeTags } from "@/api/state";
 import { useAction } from "@/hooks/use-action";
 import { ChannelState, Choice, Notice, PageHeading } from "@/components/shared";
 import { Button } from "@/components/ui/button";
@@ -42,7 +43,6 @@ const memberPageSize = 60;
 type GroupControls = Pick<Workspace, "language" | "session" | "t"> & {
   enabled: boolean;
   canTestLatency: boolean;
-  testingManualLatencies?: ReadonlySet<string>;
 };
 
 function ProxyGroup({
@@ -54,7 +54,7 @@ function ProxyGroup({
   expanded,
   enabled,
   canTestLatency,
-  testingManualLatencies,
+  testingTags,
   language,
   session,
   t,
@@ -66,6 +66,7 @@ function ProxyGroup({
   type: string;
   view: string;
   expanded: boolean;
+  testingTags: ReadonlySet<string>;
   onOpenChange: (open: boolean) => void;
 } & GroupControls) {
   const selection = useAction(),
@@ -161,7 +162,7 @@ function ProxyGroup({
                 size="icon"
                 title={t("Test group")}
                 aria-label={t("Test {name}", { name: group.tag })}
-                busy={testingManualLatencies?.has(group.tag)}
+                busy={testingTags.has(group.tag)}
                 disabled={testingDisabled}
                 onClick={() => test(group.tag)}
               />
@@ -297,7 +298,7 @@ function ProxyGroup({
                             name: item.tag,
                             group: group.tag,
                           })}
-                          busy={testingManualLatencies?.has(item.tag)}
+                          busy={testingTags.has(item.tag)}
                           disabled={testingDisabled}
                           onClick={() => test(item.tag)}
                         />
@@ -369,13 +370,6 @@ export default function Outbounds({
       {snapshot.latencyTestError && (
         <Notice title="Latency test status">{snapshot.latencyTestError}</Notice>
       )}
-      <p role="status" className={testing ? "text-sm text-muted-foreground" : "sr-only"}>
-        {testing
-          ? t(snapshot.stoppingLatencyTests
-            ? "Queued tests stopped. The core may finish probes already sent."
-            : "Running latency tests…")
-          : !showInventory && snapshot.testingManualLatencies && t("Testing…")}
-      </p>
       {showInventory
         ? <OutboundInventory reportedTag={reportedTag} onShowAll={onShowAll} />
         : <OutboundGroups
@@ -388,6 +382,7 @@ export default function Outbounds({
           testingGroups={snapshot.latencyTestSource === "groups"}
           stoppingLatencyTests={snapshot.stoppingLatencyTests}
           testingManualLatencies={snapshot.testingManualLatencies}
+          testingLatencyWave={snapshot.testingLatencyWave}
           language={language}
           session={session}
           t={t}
@@ -406,6 +401,7 @@ const OutboundGroups = memo(function OutboundGroups({
   testingGroups,
   stoppingLatencyTests,
   testingManualLatencies,
+  testingLatencyWave,
   language,
   session,
   t,
@@ -414,6 +410,8 @@ const OutboundGroups = memo(function OutboundGroups({
   testing: boolean;
   testingGroups: boolean;
   stoppingLatencyTests?: boolean;
+  testingManualLatencies?: ReadonlySet<string>;
+  testingLatencyWave?: ReadonlySet<string>;
 }) {
   const [search, setSearch] = useState(""),
     [type, setType] = useState("all"),
@@ -431,6 +429,8 @@ const OutboundGroups = memo(function OutboundGroups({
   const filtering = query !== "" || type !== "all";
   const groups = reportedGroups ?? [];
   const groupsByTag = new Map(groups.map((group) => [group.tag, group]));
+  const testingTags = latencyProbeTags(groupsByTag, testingManualLatencies);
+  for (const tag of testingLatencyWave ?? []) testingTags.add(tag);
   const types = [...new Set(groups.flatMap((g) => g.items.map((i) => i.type)))];
   const isExpanded = (tag: string) =>
     filtering ? !filteredDisclosure.closedGroups.has(tag) : openGroups.has(tag);
@@ -585,7 +585,7 @@ const OutboundGroups = memo(function OutboundGroups({
               expanded={isExpanded(group.tag)}
               enabled={enabled}
               canTestLatency={canTestLatency}
-              testingManualLatencies={testingManualLatencies}
+              testingTags={testingTags}
               language={language}
               session={session}
               t={t}

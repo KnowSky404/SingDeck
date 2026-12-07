@@ -33,6 +33,7 @@ test("latency tests show progress on the requested control and clear it after co
   await expect(member).toHaveAttribute("aria-busy", "true");
   await expect(member).toBeDisabled();
   await expect(member.locator(".lucide-loader-circle")).toBeVisible();
+  await expect(page.locator(".latency-toast")).toHaveCount(0);
   const spinner = member.locator("span:has(.lucide-loader-circle)");
   await expect(spinner).toHaveCSS("animation-name", "spin");
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -46,6 +47,8 @@ test("latency tests show progress on the requested control and clear it after co
   await group.click();
   await expect(group).toHaveAttribute("aria-busy", "true");
   await expect(group.locator(".lucide-loader-circle")).toBeVisible();
+  await expect(member.locator(".lucide-loader-circle")).toBeVisible();
+  await expect(page.locator(".latency-toast")).toHaveCount(0);
   await finish();
   await expect(group).toBeEnabled();
 
@@ -54,18 +57,35 @@ test("latency tests show progress on the requested control and clear it after co
   await inventory.click();
   await expect(inventory).toHaveAttribute("aria-busy", "true");
   await expect(inventory.locator(".lucide-loader-circle")).toBeVisible();
-  await expect(page.getByRole("status").filter({ hasText: "Testing latency for Independent direct…" })).toBeVisible();
+  await expect(page.getByRole("listitem").filter({ has: inventory }).getByRole("status"))
+    .toHaveText("Testing latency for Independent direct…");
+  await expect(page.locator(".latency-toast")).toHaveCount(0);
   await finish(true);
   await expect(page.getByText("Test failed", { exact: true })).toBeVisible();
   await expect(inventory).toBeEnabled();
   await expect(inventory.locator(".lucide-zap")).toBeVisible();
 
   await page.getByRole("button", { name: /^Test matching nodes/ }).click();
-  await expect(page.getByRole("status").filter({ hasText: "Running latency tests…" })).toBeVisible();
+  const toast = page.locator(".latency-toast");
+  await expect(toast).toHaveText("Running latency tests…");
+  await expect(toast).toBeVisible();
+  await expect(toast).toHaveCSS("pointer-events", "none");
+  await expect(page.getByRole("main").getByText("Running latency tests…")).toHaveCount(0);
+  await expect(inventory).toHaveAttribute("aria-busy", "true");
+  await expect(inventory.locator(".lucide-loader-circle")).toBeVisible();
+  const untouched = page.getByRole("button", { name: "Test Primary route", exact: true });
+  await expect(untouched.locator(".lucide-zap")).toBeVisible();
+  await expect(untouched).toBeDisabled();
+  const search = page.getByRole("textbox", { name: "Search outbounds", exact: true });
+  await search.fill("independent");
+  await expect(page.getByRole("listitem")).toHaveCount(1);
+  await expect(inventory).toHaveAttribute("aria-busy", "true");
   const stop = page.getByRole("button", { name: "Stop queued tests", exact: true });
+  await expect(stop.locator(".lucide-loader-circle")).toBeVisible();
   await stop.click();
   await expect(stop).toBeDisabled();
-  await expect(page.getByText("Queued tests stopped.", { exact: false })).toBeVisible();
+  await expect(toast).toContainText("Queued tests stopped.");
+  await expect(toast).toBeVisible();
   await finish();
   await expect(page.getByRole("button", { name: /^Test matching nodes/ })).toBeEnabled();
   expect(errors).toEqual([]);

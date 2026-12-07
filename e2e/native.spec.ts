@@ -1023,15 +1023,31 @@ test("browser uses the official native service through CORS and built-in dashboa
     await expect(grid).toBeVisible();
     await expect(toast).toBeHidden();
     await expect(collapsePrimary).toHaveAttribute("aria-expanded", "true");
-    const testBackup = backup.getByRole("button", { name: "Test direct-backup in Primary route", exact: true });
+    await page.getByRole("button", { name: "Expand Auto route", exact: true }).click();
+    const testAuto = page.getByRole("button", { name: "Test Auto route", exact: true });
+    let releaseProbe!: () => void;
+    const heldProbe = new Promise<void>((resolve) => { releaseProbe = resolve; });
+    await page.route("**/daemon.StartedService/URLTest", async (route) => {
+      if (route.request().method() === "POST") await heldProbe;
+      await route.continue();
+    });
     const acknowledged = page.waitForResponse((response) =>
       response.request().method() === "POST" &&
       new URL(response.url()).pathname === "/daemon.StartedService/URLTest",
     );
-    await testBackup.click();
+    try {
+      await testAuto.click();
+      await expect(testAuto).toHaveAttribute("aria-busy", "true");
+      await expect(testAuto.locator(".lucide-loader-circle")).toBeVisible();
+      await expect(toast).toHaveCount(0);
+    } finally {
+      releaseProbe();
+    }
     await (await acknowledged).finished();
     await expect(page.getByRole("button", { name: "Test direct in Primary route", exact: true })).toBeEnabled();
-    await expect(testBackup).toBeDisabled();
+    // Auto route uses the local probe. Fresh group history ends the wait before a full probe window.
+    await expect(testAuto).toBeEnabled({ timeout: 5000 });
+    await page.unroute("**/daemon.StartedService/URLTest");
     await page.goto("http://127.0.0.1:19190/dashboard/#/settings");
     await expect(
       page.getByRole("heading", { name: "Connect your network.", exact: true }),

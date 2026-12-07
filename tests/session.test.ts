@@ -1312,7 +1312,10 @@ describe("session lifecycle", () => {
   it("keeps manual tests responsive while guarding bulk dispatch", async () => {
     vi.useFakeTimers();
     const client = createMockClient();
-    const uRLTest = vi.fn(client.uRLTest).mockRejectedValueOnce(
+    const uRLTest = vi.fn<typeof client.uRLTest>(async (_, options) => {
+      await delay(250, options!.signal!);
+      return create(EmptySchema);
+    }).mockRejectedValueOnce(
       new ConnectError("Response unavailable", Code.Unavailable),
     );
     const s = new InstanceSession(
@@ -1342,6 +1345,30 @@ describe("session lifecycle", () => {
     });
     await vi.advanceTimersByTimeAsync(0);
     expect(s.getSnapshot().testingManualLatencies).toBeUndefined();
+  });
+
+  it.each(["groups", "outbounds"] as const)("releases a manual native probe when %s emits fresh history", async (source) => {
+    vi.useFakeTimers();
+    const client = createMockClient();
+    const uRLTest = vi.fn(client.uRLTest);
+    const s = new InstanceSession({ ...client, uRLTest }, { ...mockProfile, mode: "native" });
+    sessions.push(s);
+    if (source === "outbounds") s.setDetailChannel("outbounds");
+    s.connect();
+    await vi.advanceTimersByTimeAsync(300);
+
+    const tag = "Direct";
+    const first = s.testLatency(tag, 3, source);
+    await vi.advanceTimersByTimeAsync(250);
+    await first;
+    expect(s.getSnapshot().testingManualLatencies).toEqual(new Set([tag]));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(s.getSnapshot().testingManualLatencies).toBeUndefined();
+
+    const second = s.testLatency(tag, 3, source);
+    expect(uRLTest).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(250);
+    await second;
   });
 
   it("keeps the running wave's cooldown across group stream recovery", async () => {
