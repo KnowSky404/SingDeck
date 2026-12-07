@@ -109,6 +109,49 @@ it("redacts endpoint tags reflecting current or previous private identity while 
   ]);
 });
 
+it("withholds current and retained Unicode identity aliases without hiding unrelated Unicode tags", () => {
+  const privacy = new TailscaleTopologyPrivacy();
+  const previous = create(TailscaleEndpointStatusSchema, {
+    backendState: "Stopped", userGroups: [{ displayName: "研发组 Café" }],
+  });
+  tailscaleEndpoints([previous], redact, undefined, privacy);
+
+  const tags = ["东区研发组终端", "CAFE\u0301", "保密网络", "普通节点"];
+  const endpoints = tags.map((endpointTag) => create(TailscaleEndpointStatusSchema, {
+    endpointTag, backendState: "Running", canShareFiles: true, unreadFileCount: 1,
+  }));
+  endpoints[2].networkName = "保密网络";
+  const register = vi.fn(() => 71);
+  const expected = [
+    ...tags.slice(0, 3).map(() => ({ tag: "[redacted]", state: "Running" })),
+    { tag: "普通节点", state: "Running", unreadFileCount: 1, taildropReadTarget: 71 },
+  ];
+  expect(tailscaleEndpoints(endpoints, redact, register, privacy)).toEqual(expected);
+  endpoints[2].networkName = "";
+  expect(tailscaleEndpoints(endpoints, redact, register, privacy)).toEqual(expected);
+  expect(register.mock.calls).toEqual([["普通节点", 1], ["普通节点", 1]]);
+});
+
+it("withholds reflected Unicode symbols and exact punctuation-only identities", () => {
+  const privacy = new TailscaleTopologyPrivacy();
+  const previous = create(TailscaleEndpointStatusSchema, {
+    backendState: "Stopped", userGroups: [{ displayName: "🧩" }, { displayName: "！？" }],
+  });
+  tailscaleEndpoints([previous], redact, undefined, privacy);
+
+  const tags = ["东区🧩终端", "★", "!?", "普通节点!?"];
+  const endpoints = tags.map((endpointTag) => create(TailscaleEndpointStatusSchema, {
+    endpointTag, backendState: "Running", canShareFiles: true, unreadFileCount: 1,
+  }));
+  endpoints[1].networkName = "★";
+  const register = vi.fn(() => 71);
+  expect(tailscaleEndpoints(endpoints, redact, register, privacy)).toEqual([
+    ...tags.slice(0, 3).map(() => ({ tag: "[redacted]", state: "Running" })),
+    { tag: "普通节点!?", state: "Running", unreadFileCount: 1, taildropReadTarget: 71 },
+  ]);
+  expect(register.mock.calls).toEqual([["普通节点!?", 1]]);
+});
+
 it("masks retained identity, credential and URL markers split by ANSI at the second decode", () => {
   const privacy = new TailscaleTopologyPrivacy();
   const previous = create(TailscaleEndpointStatusSchema, {
