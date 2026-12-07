@@ -186,6 +186,12 @@ function Navigation({
     </TooltipProvider>
   );
 }
+const latencyToastMessages = {
+  running: "Running latency tests…",
+  sent: "Test requests sent. A fresh result for each node could not be confirmed.",
+  stopped: "Queued tests stopped. The core may finish probes already sent.",
+} as const;
+
 function LatencyToast({
   message,
   onProxies,
@@ -720,12 +726,11 @@ export default function App() {
         <Navigation path={pagePath} mobile compact />
       </div>
       <div className="latency-toast-viewport" role="status" aria-live="polite">
-        {snapshot.latencyTestSent && (
+        {snapshot.latencyTestNotice && (
           <LatencyToast
+            key={snapshot.latencyTestNotice}
             onProxies={path === "/proxies"}
-            message={t(
-              "Test requests sent. A fresh result for each node could not be confirmed.",
-            )}
+            message={t(latencyToastMessages[snapshot.latencyTestNotice])}
           />
         )}
       </div>

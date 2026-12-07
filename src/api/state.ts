@@ -72,8 +72,9 @@ export interface Snapshot {
   latencyTestSource?: "groups" | "outbounds";
   stoppingLatencyTests?: boolean;
   testingManualLatencies?: ReadonlySet<string>;
+  testingLatencyWave?: ReadonlySet<string>;
   latencyTestError?: string;
-  latencyTestSent?: boolean;
+  latencyTestNotice?: "running" | "sent" | "stopped";
   logs: LogEntry[];
   notifications: NotificationEntry[];
   connections: ReadonlyMap<string, Connection>;
@@ -102,6 +103,14 @@ export const initialSnapshot = (): Snapshot => ({
   streamErrors: {},
   loaded: {},
 });
+
+export function latencyProbeTags(groups: ReadonlyMap<string, Group>, tags?: Iterable<string>) {
+  const active = new Set(tags);
+  for (const tag of active) {
+    for (const item of groups.get(tag)?.items ?? []) active.add(item.tag);
+  }
+  return active;
+}
 
 export function hasCurrentConnections(snapshot: Snapshot) {
   return snapshot.phase === "connected" &&

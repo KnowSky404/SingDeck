@@ -37,6 +37,7 @@ import {
   hasCurrentLogs,
   initialSnapshot,
   isNativeStatusChannel,
+  latencyProbeTags,
   type Channel,
   type DetailChannel,
   type Snapshot,
@@ -73,6 +74,7 @@ type LatencyTestWave = {
   tags: string[];
   windows: number;
 };
+type LatencySource = "groups" | "outbounds";
 type ConnectionBatchGeneration = Pick<Snapshot, "connectionGeneration" | "topologyGeneration">;
 export type ConnectionBatchSelection = Readonly<ConnectionBatchGeneration> & {
   readonly ids: readonly string[];
@@ -204,8 +206,14 @@ export class InstanceSession {
   private latencyTest?: {
     controller: AbortController;
     promise: Promise<void>;
-    source: "groups" | "outbounds";
+    source: LatencySource;
   };
+  private readonly manualLatencyResults = new Map<string, {
+    source: LatencySource;
+    generation: number;
+    before: ReadonlyMap<string, GroupItem>;
+    observed: AbortController;
+  }>();
   private latencyCooldown = new AbortController();
   private serviceReadsScope?: AbortController;
   private topologyGeneration = 0;
@@ -462,6 +470,7 @@ export class InstanceSession {
     this.latencyCooldown.abort();
     this.latencyCooldown = new AbortController();
     this.latencyTest = undefined;
+    this.manualLatencyResults.clear();
   }
   private setCapability(name: CapabilityName, next: Capability) {
     const current = this.pending.capabilities[name];
@@ -1263,7 +1272,8 @@ export class InstanceSession {
                 latencyTestSource: undefined,
                 stoppingLatencyTests: undefined,
                 testingManualLatencies: undefined,
-                latencyTestSent: undefined,
+                testingLatencyWave: undefined,
+                latencyTestNotice: undefined,
                 latencyTestError: undefined,
               }, true);
             }
@@ -1273,12 +1283,14 @@ export class InstanceSession {
             if (parentSignal.aborted) return;
             received();
             this.update({ groups: groups.group });
+            this.observeManualLatencies("groups");
           }
         } else if (channel === "outbounds") {
           for await (const inventory of this.client.subscribeOutbounds({}, options)) {
             if (parentSignal.aborted) return;
             received();
             this.update({ outbounds: inventory.outbounds });
+            this.observeManualLatencies("outbounds");
           }
         } else if (channel === "clashMode") {
           for await (const { mode } of this.client.subscribeClashMode({}, options)) {
@@ -1882,7 +1894,7 @@ export class InstanceSession {
       throw error;
     }
   };
-  private canTestLatencies(source: "groups" | "outbounds") {
+  private canTestLatencies(source: LatencySource) {
     return (
       this.canRunServiceAction() &&
       this.pending[source] !== undefined &&
@@ -1890,28 +1902,69 @@ export class InstanceSession {
       this.pending.capabilities.urlTest.status !== "unsupported"
     );
   }
-  private canTestLatencyBatch(source: "groups" | "outbounds") {
+  private canTestLatencyBatch(source: LatencySource) {
     return this.canTestLatencies("groups") &&
       (source === "groups" || this.canTestLatencies("outbounds"));
   }
-  testLatency = (tag: string, windows: number, source: "groups" | "outbounds" = "groups") => {
+  private probeHistory(tag: string, source: LatencySource) {
+    if (source === "groups") {
+      const groups = this.pending.groups ?? [];
+      const group = groups.find((candidate) => candidate.tag === tag);
+      if (group) return probeMembers(group, new Map(groups.map((entry) => [entry.tag, entry])));
+      for (const { items } of groups) {
+        const item = items.find((member) => member.tag === tag);
+        if (item) return new Map([[tag, item]]);
+      }
+    } else {
+      const item = this.pending.outbounds?.find((outbound) => outbound.tag === tag);
+      if (item) return new Map([[tag, item]]);
+    }
+    return new Map<string, GroupItem>();
+  }
+  private observeManualLatencies(source: LatencySource) {
+    for (const [tag, { before, generation, observed, source: channel }] of this.manualLatencyResults) {
+      if (channel !== source || generation !== this.topologyGeneration || observed.signal.aborted) continue;
+      const current = this.probeHistory(tag, source);
+      if (current.size !== before.size) continue;
+      const changed = [...before].every(([member, previous]) => {
+        const latest = current.get(member);
+        if (!latest || latest.type !== previous.type) return false;
+        return latest.urlTestTime > previous.urlTestTime ||
+          (latest.urlTestTime > 0n && latest.urlTestTime === previous.urlTestTime &&
+            latest.urlTestDelay !== previous.urlTestDelay) ||
+          (previous.urlTestTime > 0n && latest.urlTestTime === 0n);
+      });
+      // History has no request ID. Only a changed sample can settle the wait early.
+      if (changed) observed.abort();
+    }
+  }
+  testLatency = (tag: string, windows: number, source: LatencySource = "groups") => {
     const signal = this.signal;
     const activeTags = this.pending.testingManualLatencies;
     if (!signal || signal.aborted || !this.canTestLatencies(source) ||
         this.latencyTest || activeTags?.has(tag))
       return Promise.reject(new ConnectError("Test unavailable", Code.Canceled));
     const cooldown = this.latencyCooldown.signal;
+    const observed = new AbortController();
+    if (this.profile.mode === "native") {
+      const channel = this.pending.groups?.some((group) => group.tag === tag) ? "groups" : source;
+      const before = this.probeHistory(tag, channel);
+      if (before.size) this.manualLatencyResults.set(tag, {
+        source: channel, generation: this.topologyGeneration, before, observed,
+      });
+    }
     this.update({ testingManualLatencies: new Set(activeTags).add(tag) }, true);
     const request = this.urlTest(tag, cooldown);
     void request
       .then(() => true, canRetry)
       .then(async (started) => {
         if (started && this.profile.mode === "native")
-          await delay(probeWindowMs * windows, cooldown);
+          await delay(probeWindowMs * windows, AbortSignal.any([cooldown, observed.signal]));
       })
       .catch(() => undefined)
       .finally(() => {
         if (cooldown.aborted) return;
+        this.manualLatencyResults.delete(tag);
         const remaining = new Set(this.pending.testingManualLatencies);
         remaining.delete(tag);
         this.update({ testingManualLatencies: remaining.size ? remaining : undefined }, true);
@@ -1931,7 +1984,7 @@ export class InstanceSession {
     const active = this.latencyTest;
     if (!active || active.controller.signal.aborted) return;
     active.controller.abort();
-    this.update({ stoppingLatencyTests: true }, true);
+    this.update({ stoppingLatencyTests: true, latencyTestNotice: "stopped" }, true);
   };
   testLatencies = (
     waves: LatencyTestWave[],
@@ -1960,7 +2013,7 @@ export class InstanceSession {
           this.latencyTest?.controller === controller &&
           this.profile.mode === "native"
         )
-          this.update({ latencyTestSent: true }, true);
+          this.update({ latencyTestNotice: "sent" }, true);
       })
       .catch((error: unknown) => {
         if (
@@ -1978,6 +2031,9 @@ export class InstanceSession {
           testingLatencies: undefined,
           latencyTestSource: undefined,
           stoppingLatencyTests: undefined,
+          testingLatencyWave: undefined,
+          latencyTestNotice: this.pending.latencyTestNotice === "running"
+            ? undefined : this.pending.latencyTestNotice,
         }, true);
       });
     this.latencyTest = { controller, promise, source };
@@ -1986,7 +2042,7 @@ export class InstanceSession {
         testingLatencies: true,
         latencyTestSource: source,
         latencyTestError: undefined,
-        latencyTestSent: undefined,
+        latencyTestNotice: "running",
       },
       true,
     );
@@ -2001,6 +2057,7 @@ export class InstanceSession {
   ) {
     let failure: PromiseRejectedResult | undefined;
     const native = this.profile.mode === "native";
+    const groupsByTag = new Map(plannedGroups.map((group) => [group.tag, group]));
     const dispatch = async (tags: string[], windows: number) => {
       signal.throwIfAborted();
       if (
@@ -2008,6 +2065,7 @@ export class InstanceSession {
         (plannedOutbounds && !sameInventory(plannedOutbounds, this.pending.outbounds ?? []))
       )
         throw new ConnectError("Outbound topology changed", Code.Canceled);
+      this.update({ testingLatencyWave: latencyProbeTags(groupsByTag, tags) });
       const results = await Promise.allSettled(
         tags.map((tag) => this.urlTest(tag, signal)),
       );

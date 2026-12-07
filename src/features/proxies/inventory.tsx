@@ -3,6 +3,7 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import { Check, LayoutGrid, List, Search, X, Zap } from "lucide-react";
 import { useWorkspace } from "@/app/context";
 import type { InstanceSession } from "@/api/session";
+import { latencyProbeTags } from "@/api/state";
 import { ChannelState, Choice, Notice } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,7 +20,7 @@ import {
   testedAt,
 } from "./latency";
 import { OutboundDetails } from "./outbound-details";
-import { LatencyTestButton } from "./latency-test-button";
+import { LatencySpinner, LatencyTestButton } from "./latency-test-button";
 
 const pageSize = 60;
 const recentForMs = 5 * 60 * 1000;
@@ -133,6 +134,10 @@ export function OutboundInventory({ reportedTag, onShowAll }: {
     snapshot.capabilities.urlTest.status !== "unsupported";
   const testing = Boolean(
     snapshot.testingLatencies || snapshot.testingManualLatencies || action.pending,
+  );
+  const manualProbeTags = useMemo(
+    () => latencyProbeTags(groupsByTag, snapshot.testingManualLatencies),
+    [groupsByTag, snapshot.testingManualLatencies],
   );
   const readyGroups = groupsReady ? groupsByTag : undefined;
   const canBatch = canTest && groupsReady && query === normalizedSearch;
@@ -265,7 +270,7 @@ export function OutboundInventory({ reportedTag, onShowAll }: {
               disabled={snapshot.stoppingLatencyTests}
               onClick={session.cancelLatencyTests}
             >
-              <X aria-hidden="true" />
+              {snapshot.stoppingLatencyTests ? <X aria-hidden="true" /> : <LatencySpinner />}
               {t("Stop queued tests")}
             </Button>
           ) : (
@@ -286,20 +291,6 @@ export function OutboundInventory({ reportedTag, onShowAll }: {
         </div>
       </div>}
       {action.error && <Notice title="Test failed">{session.redactText(action.error)}</Notice>}
-      {tracked && (
-        <p role="status" className="text-sm text-muted-foreground">
-          {t(
-            !tracked.acknowledged
-              ? "Testing latency for {name}…"
-              : resultObserved
-                ? "Fresh latency observed for {name}."
-                : original && snapshot.testingManualLatencies?.has(tracked.item.tag)
-                  ? "Test requested for {name}. Waiting for new latency history."
-                  : "Test requested for {name}. A new result could not be confirmed.",
-            { name: session.redactText(tracked.item.tag) },
-          )}
-        </p>
-      )}
       {capability.status === "unsupported" && !snapshot.loaded.outbounds ? (
         <Notice title="Outbound inventory unavailable">
           {capability.error && session.redactText(capability.error)}
@@ -316,6 +307,9 @@ export function OutboundInventory({ reportedTag, onShowAll }: {
                 const group = duplicate ? undefined : groupsByTag.get(item.tag);
                 const selected = !duplicate && selectedTags.has(item.tag);
                 const isGroup = group || item.type === "selector" || item.type === "urltest";
+                const manualBusy = snapshot.testingManualLatencies?.has(item.tag);
+                const matchingTest = !duplicate && tracked?.item.tag === item.tag && tracked.item.type === item.type;
+                const busy = !duplicate && (manualProbeTags.has(item.tag) || snapshot.testingLatencyWave?.has(item.tag));
                 const displayedTag = session.redactText(item.tag);
                 return (
                   <li
@@ -354,6 +348,20 @@ export function OutboundInventory({ reportedTag, onShowAll }: {
                           </span>
                         )}
                       </div>
+                      {matchingTest && (
+                        <p role="status" className="mt-1 wrap-anywhere text-xs text-muted-foreground">
+                          {t(
+                            !tracked.acknowledged
+                              ? "Testing latency for {name}…"
+                              : resultObserved
+                                ? "Fresh latency observed for {name}."
+                                : original && manualBusy
+                                  ? "Test requested for {name}. Waiting for new latency history."
+                                  : "Test requested for {name}. A new result could not be confirmed.",
+                            { name: displayedTag },
+                          )}
+                        </p>
+                      )}
                     </div>
                     <div className="proxy-node-actions">
                       <OutboundDetails
@@ -366,8 +374,8 @@ export function OutboundInventory({ reportedTag, onShowAll }: {
                       />
                       <LatencyTestButton
                         aria-label={t("Test {name}", { name: displayedTag })}
-                        busy={!duplicate && snapshot.testingManualLatencies?.has(item.tag)}
-                        disabled={!canTest || testing || duplicate || (!!isGroup && !groupsReady)}
+                        busy={busy}
+                        disabled={!canTest || snapshot.testingLatencies || action.pending || duplicate || (!!isGroup && !groupsReady)}
                         onClick={() => void test(item)}
                       />
                     </div>
